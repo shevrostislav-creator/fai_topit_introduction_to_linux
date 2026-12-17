@@ -709,7 +709,7 @@ UID 0 accounts other than root:
 /usr/bin/umount
 ```
 
-**Журнал двух запусков** — [PASSPORT/log/report.log](PASSPORT/log/report.log).
+**Журнал двух запусков** — [PASSPORT/log/report.log].
 
 ```text
 2026-12-16T04:16:00-05:00 format=v3 user=srm-1 mode=sudo output=PASSPORT/inventory.txt
