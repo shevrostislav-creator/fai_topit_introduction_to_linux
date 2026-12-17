@@ -1,1266 +1,1070 @@
 # Практическая работа № 3
+
 ## Подсистема безопасности Linux: пользователи, права, SSH, процессы
 
-> **Важно об оформлении результатов.** Работа рассчитана на выполнение внутри Debian 13 VM. Я подготовил полный набор команд и скриптов, а также шаблон отчёта. Фактические выводы `who`, `ss`, `id`, `ps`, `sshd -T` и другие зависят от вашей виртуальной машины и SSH-сессий, поэтому их нельзя достоверно подменить заранее придуманными значениями. В отмеченные места вставьте выводы, полученные при выполнении команд. Все команды, имена переменных, функции, комментарии в коде и сообщения скриптов приведены на английском языке.
+**Выполнил** Шевырев Р.М.
+**Группа** топ ит 1.2  
+**Проверил** Береснев А.Д 
+**Дата** 10.12.2026
+
+## Цель работы
+
+Освоить управление пользователями, группами и правами доступа в Linux, проверить подключение по SSH двумя способами, изучить делегирование команд через `sudo`, управление процессами и сбор сведений для аудита безопасности.
 
 
+## 1. Стенд и подключение по паролю
 
-# 1. Цель работы
+В глобальной конфигурации SSH для первой части предусмотрены следующие параметры.
 
-Освоить базовые механизмы безопасности Linux: управление пользователями и группами, настройку прав доступа к файлам и каталогам, удалённый доступ по SSH с парольной и ключевой аутентификацией, повышение привилегий с помощью `su` и `sudo`, просмотр и управление процессами, а также фоновый запуск программ. Дополнительно доработать Bash-скрипт инвентаризации системы, добавив проверки безопасности.
-
-# 2. Исходные условия
-
-- Операционная система виртуальной машины: Debian 13.
-- Сетевой режим виртуальной машины: NAT.
-- Проброс порта: `127.0.0.1:2221` → VM TCP port `22`.
-- SSH server: `openssh-server`.
-- Необходимые права: `root` или пользователь с рабочим `sudo`.
-- Имя учебной учётной записи: замените `student-1` на собственные инициалы латиницей и суффикс `-1` (например, `adb-1`).
-- Для выполнения Части 6 необходим исходный `script_passport_v2.sh` из практической работы № 2. Если он недоступен, приведённый ниже скрипт v3 является самостоятельной реализацией инвентаризации с требуемыми разделами, но не может считаться буквальным рефакторингом вашего исходного файла.
-
-# 3. Выполнение работы
-
-## 3.1. Часть 1. Стенд и подключение по паролю
-
-### 3.1.1. Проверка SSH-сервера
-
-На виртуальной машине:
-
-```bash
-sudo apt update
-sudo apt install -y openssh-server
-sudo systemctl enable --now ssh
-sudo systemctl status ssh --no-pager
-sudo ss -ltnp | grep ':22'
-```
-
-Проверка эффективных параметров после настройки:
-
-```bash
-sudo sshd -t
-sudo sshd -T | grep -E '^(permitrootlogin|maxauthtries|logingracetime) '
-```
-
-Для первой части временно задаются параметры:
-
-```text
-PermitRootLogin yes
-MaxAuthTries 2
-LoginGraceTime 30
-```
-
-Отредактируйте конфигурацию:
-
-```bash
-sudo nano /etc/ssh/sshd_config
-```
-
-Проверьте также дополнительные конфигурационные файлы:
-
-```bash
-sudo grep -RniE '^[[:space:]]*(PermitRootLogin|MaxAuthTries|LoginGraceTime)[[:space:]]' \
-    /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null
-```
-
-Если параметр задан в подключаемом файле раньше, его значение может иметь приоритет. После редактирования:
-
-```bash
-sudo sshd -t
-sudo systemctl restart ssh
-sudo systemctl status ssh --no-pager
-sudo sshd -T | grep -E '^(permitrootlogin|maxauthtries|logingracetime) '
-```
-
-**Ожидаемые значения:**
-
-```text
-permitrootlogin yes
-maxauthtries 2
-logingracetime 30
-```
-
-### 3.1.2. Создание пользователя
-
-```bash
-sudo adduser student-1
-id student-1
-```
-
-Замените `student-1` своим именем пользователя.
-
-В VirtualBox настройте правило NAT Port Forwarding:
-
-| Поле | Значение |
+| Директива | Значение |
 |---|---|
-| Protocol | TCP |
-| Host IP | 127.0.0.1 |
-| Host Port | 2221 |
-| Guest IP | оставить пустым или указать адрес VM |
-| Guest Port | 22 |
+| `PermitRootLogin` | `yes` |
+| `PasswordAuthentication` | `yes` |
+| `MaxAuthTries` | `2` |
+| `LoginGraceTime` | `30` |
+| `Port` | `22` на ВМ |
 
-### 3.1.3. Подключение с основного компьютера
+Проверка состояния службы и подключений на ВМ:
 
-В первом терминале:
-
-```bash
-ssh -p 2221 root@127.0.0.1
 ```
-
-Во втором терминале:
-
-```bash
-ssh -p 2221 student-1@127.0.0.1
-```
-
-При первом подключении проверьте fingerprint сервера и подтвердите его только в том случае, если он соответствует ожидаемому серверу.
-
-На VM:
-
-```bash
+systemctl status ssh --no-pager
+ss -ltnp 'sport = :22'
+/usr/sbin/sshd -t
+/usr/sbin/sshd -T | awk 'tolower($1) ~ /^(permitrootlogin|passwordauthentication|maxauthtries|logingracetime|port)$/'
 who
-w
-sudo ss -tnp
+ss -tnp state established '( sport = :22 )'
 ```
 
-Сохраните фактический вывод:
+Команды запуска сессий и копирования с хоста:
 
-```bash
-{
-    echo '=== WHO ==='
-    who
-    echo '=== W ==='
-    w
-    echo '=== SSH TCP CONNECTIONS ==='
-    sudo ss -tnp
-} | tee ~/part1_sessions.txt
+```
+ssh -p 2221 -o PreferredAuthentications=password -o PubkeyAuthentication=no root@127.0.0.1
+ssh -p 2221 -o PreferredAuthentications=password -o PubkeyAuthentication=no srm-1@127.0.0.1
+
+scp -P 2221 script31 srm-1@127.0.0.1:script31
+scp -P 2221 srm-1@127.0.0.1:script31 back
+cmp script31 back
 ```
 
-**Результат:** в `who` должны отображаться обе активные сессии. В `ss -tnp` найдите TCP-соединения с портом SSH `22` и клиентские адреса/порты.
+**Результаты проверки в Debian.** Служба SSH активна. Отпечаток ключа Ed25519 совпал с отпечатком в консоли ВМ. Команда `cmp` не обнаружила различий между исходным файлом и полученной копией.
 
-### 3.1.4. Копирование файлов через SCP
+| Пользователь | Терминал | Адрес сервера | Адрес клиента |
+|---|---|---|---|
+| `root` | `pts/1` | `10.0.2.15:22` | `10.0.2.2:54960` |
+| `srm-1` | `pts/0` | `10.0.2.15:22` | `10.0.2.2:54952` |
 
-С основного компьютера на VM:
-
-```bash
-echo "SCP upload test" > scp_test.txt
-scp -P 2221 scp_test.txt student-1@127.0.0.1:/home/student-1/
-```
-
-С VM на основной компьютер (команда выполняется на основном компьютере):
-
-```bash
-scp -P 2221 student-1@127.0.0.1:/etc/hostname ./vm_hostname.txt
-```
-
-При необходимости для копирования файла, доступного только root, сначала скопируйте его в домашний каталог с подходящими правами.
-
-**Артефакты для отчёта:**
-
-- Фрагмент `sshd -T` с тремя параметрами.
-- Вывод `who` и `ss -tnp`.
-- Команды `scp` и подтверждение успешного копирования.
-
-Вставьте реальные выводы:
+Третье соединение использовалось для сбора результатов. В журнале входы по паролю отмечены строками `Accepted password`.
 
 ```text
-[PASTE THE OUTPUT OF sshd -T HERE]
-
-[PASTE THE OUTPUT OF who HERE]
-
-[PASTE THE OUTPUT OF ss -tnp HERE]
+SHA256:wF1rqcym5CQp0JMzjOzM1uvzc8m6Rc0u+1MHtMMsYGQ
+active
+logingracetime 30
+maxauthtries 2
+permitrootlogin yes
+passwordauthentication yes
+root     sshd         2026-12-16 04:15 (10.0.2.2)
+u3       seat0        2026-12-16 04:14
+u3       tty1         2026-12-16 04:14
+root     sshd pts/1   2026-12-16 04:15 (10.0.2.2)
+srm-1     sshd pts/0   2026-12-16 04:14 (10.0.2.2)
+State  Recv-Q Send-Q Local Address:Port Peer Address:PortProcess                        
+LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=1200,fd=6))
+LISTEN 0      128             [::]:22           [::]:*    users:(("sshd",pid=1200,fd=7))
+State Recv-Q Send-Q Local Address:Port Peer Address:Port Process                                                               
+ESTAB 0      0          10.0.2.15:22       10.0.2.2:54960 users:(("sshd-session",pid=1159,fd=7),("sshd-session",pid=1093,fd=7))
+ESTAB 0      0          10.0.2.15:22       10.0.2.2:54952 users:(("sshd-session",pid=1090,fd=7),("sshd-session",pid=1082,fd=7))
+ESTAB 0      0          10.0.2.15:22       10.0.2.2:60356 users:(("sshd-session",pid=1192,fd=7),("sshd-session",pid=1185,fd=7))
+Dec 16 04:14:46 rost sshd-session[966]: Accepted password for srm-1 from 10.0.2.2 port 60338 ssh2
+Dec 16 04:14:47 rost sshd-session[992]: Accepted password for srm-1 from 10.0.2.2 port 60348 ssh2
+Dec 16 04:14:52 rost sshd-session[1082]: Accepted password for srm-1 from 10.0.2.2 port 54952 ssh2
+Dec 16 04:15:01 rost sshd-session[1093]: Accepted password for root from 10.0.2.2 port 54960 ssh2
 ```
 
-## 3.2. Часть 2. Пользователи и группы
+## 2. Пользователи и группы
 
-### 3.2.1. Скрипт создания пользователей `script31`
+Скрипт `script31` принимает количество пользователей и начальный номер. Он проверяет аргументы и полномочия, пропускает существующие записи и устанавливает пароли новым пользователям через стандартный ввод `chpasswd`.
 
-Создайте файл:
+Полный код приведён в [приложении А](#appendix-a).
 
-```bash
-nano script31
+```
+./script31 5 1
+groupadd -f project
+usermod -aG project u1
+usermod -aG project u2
+for account in u1 u2; do id "$account"; done
+getent passwd u1 u2 u3 u4 u5
+getent group project u1 u2 u3 u4 u5
 ```
 
-Полный код (English only):
+**Результаты проверки в Debian.** Первый запуск создал пять пользователей. Повторный запуск пропустил все пять записей. Сравнение полей пароля `u1` и `u2` в `/etc/shadow` показало, что хеши различаются. Сами хеши в отчёт не включены.
+
+```text
+Created u1
+Created u2
+Created u3
+Created u4
+Created u5
+Skipping existing user u1
+Skipping existing user u2
+Skipping existing user u3
+Skipping existing user u4
+Skipping existing user u5
+uid=1002(u1) gid=1002(u1) groups=1002(u1),1007(project)
+uid=1003(u2) gid=1003(u2) groups=1003(u2),1007(project)
+u1:x:1002:1002::/home/u1:/bin/bash
+u2:x:1003:1003::/home/u2:/bin/bash
+u3:x:1004:1004::/home/u3:/bin/bash
+u4:x:1005:1005::/home/u4:/bin/bash
+u5:x:1006:1006::/home/u5:/bin/bash
+u1:x:1002:
+u2:x:1003:
+u3:x:1004:
+u4:x:1005:
+u5:x:1006:
+project:x:1007:u1,u2
+hashes different: 1
+```
+
+Поля записи `passwd` по порядку: имя, маркер пароля, UID, GID основной группы, поле GECOS с описанием, домашний каталог, оболочка. Маркер `x` указывает на хранение поля пароля в `shadow`. В `group` записаны имя группы, поле пароля группы, GID и список явно указанных членов. Основная группа пользователя определяется по его GID из `passwd`.
+
+После `usermod -aG project u3` запись базы меняется сразу. Процессы уже открытого терминала сохраняют список дополнительных групп, выданный при запуске сессии. `id u3` читает сведения о пользователе по имени, а `id` без аргументов показывает полномочия текущего процесса. В новой сессии список включает `project`.
+
+На физическом терминале `tty1` до повторного входа команда `id` показала только группу `u3`. В это же время `getent group project` уже включала `u3`. После повторного входа в выводе `id` появилась группа `1007(project)`.
+
+**Вход под u3 и переход к u1**
+
+```text
+Debian GNU/Linux 13 rost tty1
+
+rost login: u3
+Password:
+Linux rost 6.12.113+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.113-1 (2026-10-15) x86_64
+
+The programs included with the Debian GNU/Linux system are free software;
+the exact distribution terms for each program are described in the
+individual files in /usr/share/doc/*/copyright.
+
+Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY, to the extent
+permitted by applicable law.
+u3@rost:~$ id
+uid=1004(u3) gid=1004(u3) groups=1004(u3)
+u3@rost:~$ su - u1
+Password:
+u1@rost:~$ id
+uid=1002(u1) gid=1002(u1) groups=1002(u1),1007(project)
+u1@rost:~$
+```
+
+**Проверка в открытой сессии после добавления u3 в project**
+
+```text
+u3@rost:~$ id
+uid=1004(u3) gid=1004(u3) groups=1004(u3)
+u3@rost:~$ getent group project
+project:x:1007:u1,u2,u3
+u3@rost:~$
+```
+
+**Группы u3 после повторного входа**
+
+```text
+Debian GNU/Linux 13 rost tty1
+
+rost login: u3
+Password:
+Linux rost 6.12.113+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.113-1 (2026-10-15) x86_64
+
+The programs included with the Debian GNU/Linux system are free software;
+the exact distribution terms for each program are described in the
+individual files in /usr/share/doc/*/copyright.
+
+Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY, to the extent
+permitted by applicable law.
+Last login: Wed Dec 16 04:14:58 EST 2026 on tty1
+u3@rost:~$ id
+uid=1004(u3) gid=1004(u3) groups=1004(u3),1007(project)
+u3@rost:~$
+```
+
+## 3. Права на файлы и каталоги
+
+| Объект | Владелец и группа | Режим | Результат проверки |
+|---|---|---|---|
+| `/DATA` | `root:project` | `2775` | `u1` удалил файл, созданный `u2`. Для `u4` создание запрещено |
+| `/DATA/test` | `u1:project` | `0664` | `u2` добавил строку, `u4` прочитал обе строки |
+| `/DATA/sec1` | `root:root` | `1777` | Sticky bit запретил удаление и переименование чужих файлов |
+| `/DATA/sec2` | `u1:sec2read` | `2750` | `u1` создаёт и удаляет файлы, `u3` не может получить список имён |
+| `/DATA/sec2/notes` | `u1:sec2read` | `0640` | `u4` и `u5` смогли прочитать файл. Запись запрещена |
+| `/DATA/sec3` | `root:root` | `0755` | `u3` запустил копию редактора |
+| `/DATA/sec3/nano` | `u1:sec2read` | `4755` → `0755` | Во время опыта `u3` записал строку с эффективным UID владельца `u1` |
+
+SGID на `/DATA` обеспечивает наследование группы `project`. ACL по умолчанию сохраняет групповую запись для новых файлов, созданных с обычным режимом `0666`. В каталоге `sec2` права на чтение предоставлены группе `sec2read`.
+
+**Результаты проверки в Debian.** Через `/DATA/sec3/nano /DATA/sec2/notes` пользователь `u3` добавил текст «u3 via nano». После проверки с копии снят бит SUID. Ниже зафиксированы права во время опыта. Для системной команды `passwd` подтверждён режим `4755` с владельцем `root`.
+
+```text
+u3 via nano initial
+drwxrwsr-x 2775 root:project /DATA
+drwxrwxrwt 1777 root:root /DATA/sec1
+-rw-r--r-- 644 u3:u3 /DATA/sec1/u3
+-rw-r--r-- 644 u1:u1 /DATA/sec1/u1
+drwxr-s--- 2750 u1:sec2read /DATA/sec2
+-rw-r----- 640 u1:sec2read /DATA/sec2/notes
+-rw-rw-r-- 664 u1:project /DATA/test
+drwxr-xr-x 755 root:root /DATA/sec3
+-rwsr-xr-x 4755 u1:sec2read /DATA/sec3/nano
+# file: /DATA
+# owner: root
+# group: project
+# flags: -s-
+user::rwx
+group::rwx
+other::r-x
+default:user::rwx
+default:group::rwx
+default:other::r-x
+```
+
+```text
+-rwsr-xr-x 4755 root:root /usr/bin/passwd
+u1 removed file created by u2
+u3 via nano initial
+edited
+```
+
+```text
+u1 echo project >/DATA/test
+OK
+u2 echo shared >>/DATA/test
+OK
+u4 cat /DATA/test
+project
+shared
+OK
+u4 touch /DATA/denied
+touch: cannot touch '/DATA/denied': Permission denied
+DENIED
+u1 touch /DATA/sec1/u1
+OK
+u3 touch /DATA/sec1/u3
+OK
+u3 rm -f /DATA/sec1/u1
+rm: cannot remove '/DATA/sec1/u1': Operation not permitted
+DENIED
+u1 mv /DATA/sec1/u3 /DATA/sec1/a
+mv: cannot move '/DATA/sec1/u3' to '/DATA/sec1/a': Operation not permitted
+DENIED
+u1 umask 027; echo initial >/DATA/sec2/notes; touch /DATA/sec2/t && rm /DATA/sec2/t
+OK
+u4 cat /DATA/sec2/notes
+initial
+OK
+u4 echo change >>/DATA/sec2/notes
+bash: line 1: /DATA/sec2/notes: Permission denied
+DENIED
+u5 cat /DATA/sec2/notes
+initial
+OK
+u5 echo change >>/DATA/sec2/notes
+bash: line 1: /DATA/sec2/notes: Permission denied
+DENIED
+u3 ls /DATA/sec2
+ls: cannot open directory '/DATA/sec2': Permission denied
+DENIED
+/usr/bin/su
+/usr/bin/gpasswd
+/usr/bin/passwd
+/usr/bin/chsh
+/usr/bin/sudo
+/usr/bin/chfn
+/usr/bin/mount
+/usr/bin/umount
+/usr/bin/newgrp
+```
+
+## 4. Аутентификация SSH по ключам
+
+| Директива | Значение после перехода на ключи |
+|---|---|
+| `PermitRootLogin` | `no` |
+| `PubkeyAuthentication` | `yes` |
+| `AuthorizedKeysFile` | `.ssh/authorized_keys` |
+| `PasswordAuthentication` | `no` |
+| `KbdInteractiveAuthentication` | `no` |
+| `MaxAuthTries` / `LoginGraceTime` | `2` / `30` |
+
+Открытый ключ установлен вручную для `rostislav` и `srm-1`. После проверки входа в отдельной сессии выполнены `sshd -t` и перезапуск SSH.
+
+```
+ssh-keygen -t ed25519 -f ~/.ssh/lab3_ed25519
+ssh -p 2221 -i ~/.ssh/lab3_ed25519 rostislav@127.0.0.1 id
+ssh -p 2221 -i ~/.ssh/lab3_ed25519 srm-1@127.0.0.1 id
+ssh -p 2221 -o PubkeyAuthentication=no srm-1@127.0.0.1
+ssh -p 2221 -i ~/.ssh/lab3_ed25519 root@127.0.0.1
+scp -P 2221 -i ~/.ssh/lab3_ed25519 srm-1@127.0.0.1:lab3/script31 script31-from-vm
+```
+
+**Результаты проверки в Debian.** Вход по ключу прошёл для обеих пользовательских записей. Сервер отклонил вход root и подключение без ключа. Контрольные суммы SHA-256 исходного и полученного по SCP файлов совпали.
+
+```text
+root     sshd         2026-12-16 04:14 (10.0.2.2)
+700 srm-1 /home/srm-1/.ssh
+600 srm-1 /home/srm-1/.ssh/authorized_keys
+700 rostislav /home/rostislav/.ssh
+600 rostislav /home/rostislav/.ssh/authorized_keys
+```
+
+```text
+port 22
+logingracetime 30
+maxauthtries 2
+permitrootlogin no
+pubkeyauthentication yes
+passwordauthentication no
+authorizedkeysfile .ssh/authorized_keys
+uid=1001(srm-1) gid=1001(srm-1) groups=1001(srm-1),27(sudo),100(users)
+uid=1000(rostislav) gid=1000(rostislav) groups=1000(rostislav),24(cdrom),25(floppy),29(audio),30(dip),44(video),46(plugdev),100(users),101(netdev),103(bluetooth)
+root@127.0.0.1: Permission denied (publickey).
+srm-1@127.0.0.1: Permission denied (publickey).
+ab73687341a65ff99c8b043da7d3599a623598706b62a4164aac7c8fe19b6cab  script31-from-vm
+ab73687341a65ff99c8b043da7d3599a623598706b62a4164aac7c8fe19b6cab  ../../outputs/rost_linux/script31
+```
+
+## 5. su, sudo, процессы и фоновый запуск
+
+Файл `/etc/sudoers.d/u1` с владельцем `root:root` и режимом `0440`:
+
+```sudoers
+u1 ALL=(root) /usr/bin/passwd u2, /usr/bin/passwd u3, /usr/bin/passwd u4, /usr/bin/passwd u5
+```
+
+| Проверка от `u1` | Результат проверки |
+|---|---|
+| `sudo /usr/bin/passwd u2` | Разрешена смена пароля `u2` |
+| `sudo /usr/bin/passwd root` | Отказ политики sudo |
+| `sudo /usr/bin/ls /root` | Отказ политики sudo |
+
+Делегирование ограничено четырьмя тестовыми целями. Точные аргументы исключают другие параметры и имена. Владелец права менять чужой пароль может получить доступ к целевой записи, поэтому привилегированные учётные записи в список не включены.
+
+**Проверка полномочий.** Для `srm-1` команда `sudo id` вернула UID 0. При запуске `su` сохранился каталог `/tmp`. Команда `su -` открыла оболочку в `/root`. В обоих случаях значение HOME было `/root`.
+
+```text
+Matching Defaults entries for srm-1 on rost:
+    env_reset, mail_badpass,
+    secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin,
+    use_pty
+
+User srm-1 may run the following commands on rost:
+    (ALL : ALL) ALL
+uid=0(root) gid=0(root) groups=0(root)
+```
+
+```text
+/etc/sudoers: parsed OK
+/etc/sudoers.d/README: parsed OK
+/etc/sudoers.d/u1: parsed OK
+u1 ALL=(root) /usr/bin/passwd u2, /usr/bin/passwd u3, /usr/bin/passwd u4, /usr/bin/passwd u5
+440 root:root
+[sudo] password for u1: New password: Retype new password: passwd: password updated successfully
+sudo passwd root
+[sudo] password for u1: Sorry, user u1 is not allowed to execute '/usr/bin/passwd root' as root on rost.rost.
+exit=1
+sudo ls /root
+[sudo] password for u1: Sorry, user u1 is not allowed to execute '/usr/bin/ls /root' as root on rost.rost.
+exit=1
+Root or membership in the sudo group is required.
+u1 exit=1
+su
+/tmp
+/tmp
+/root
+SHELL=/bin/bash
+PWD=/tmp
+LOGNAME=root
+XDG_SESSION_TYPE=tty
+MOTD_SHOWN=pam
+HOME=/root
+LANG=en_US.UTF-8
+SSH_CONNECTION=10.0.2.2 60362 10.0.2.15 22
+XDG_SESSION_CLASS=user
+USER=root
+su -
+/tmp
+/root
+/root
+SHELL=/bin/bash
+PWD=/root
+LOGNAME=root
+HOME=/root
+LANG=en_US.UTF-8
+USER=root
+SHLVL=1
+PS1=\t \u \w $
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAIL=/var/mail/root
+```
+
+**Процессы и сигналы.** В `htop -s PERCENT_MEM` процессы отсортированы по памяти. После перехода в дерево клавишей F5 и поиска `sshd` клавишей F3 найден процесс 1093 для подключения root. В его ветви видны сеанс 1159 на `pts/1` и оболочка Bash с PID 1160.
+
+**Сортировка процессов по памяти в htop**
+
+```text
+CPU 0    0.0%       Tasks: 43, 1 thr, 95 kthr; 1 running
+CPU 1    0.0%       Load average: 0.31 0.09 0.03
+Mem 125M/1.93G      Uptime: 00:01:36
+Swp   0K/1.08G
+Main    I/O
+
+ PID USER       PRI NI  VIRT   RES   SHR S CPU% MEM%   TIME+ Command
+ 275 root        20  0 67468 28164 26776 S  N/A  1.4 0:00.13 /usr/lib/systemd/systemd-journald
+   1 root        20  0 23856 14640 10652 S  N/A  0.7 0:00.64 /sbin/init
+1327 root        20  0 19848 12516 10596 S  N/A  0.6 0:00.01 sshd-session: root [priv]
+1093 root        20  0 19848 12484 10488 S  N/A  0.6 0:00.01 sshd-session: root [priv]
+1143 root        20  0 22068 12412 10180 S  N/A  0.6 0:00.06 /usr/lib/systemd/systemd --user
+1417 rostislav   20  0 22216 12208  9964 S  N/A  0.6 0:00.05 /usr/lib/systemd/systemd --user
+ 972 srm-1        20  0 22204 12164  9932 S  N/A  0.6 0:00.04 /usr/lib/systemd/systemd --user
+1111 u3          20  0 22204 12144  9912 S  N/A  0.6 0:00.04 /usr/lib/systemd/systemd --user
+ 332 root        20  0 35496  9776  7776 S  N/A  0.5 0:00.05 /usr/lib/systemd/systemd-udevd
+ 615 root        20  0 19096  9168  7808 S  N/A  0.5 0:00.10 /usr/lib/systemd/systemd-logind
+1159 root        20  0 20108  8260  6088 S  N/A  0.4 0:00.00 sshd-session: root@pts/1
+ 326 systemd-ti  20  0 91912  8084  6940 S  N/A  0.4 0:00.02 /usr/lib/systemd/systemd-timesyncd
+ 334 systemd-ti  20  0 91912  8084     0 S  N/A  0.4 0:00.00 /usr/lib/systemd/systemd-timesyncd
+1397 root        20  0 11772  7728  6496 S  N/A  0.4 0:00.02 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups
+1334 root        20  0 20108  7360  5188 S  N/A  0.4 0:00.00 sshd-session: root@notty
+ 651 root        20  0 17536  6804  5808 S  N/A  0.3 0:00.00 /usr/sbin/wpa_supplicant -u -s -O DIR=/run/wpa_supplicant GROUP=netdev
+1217 root        20  0  9668  6304  5400 S  N/A  0.3 0:00.01 login -- u3
+1227 u3          20  0  8808  5644  3492 S  N/A  0.3 0:00.01 -bash
+1160 root        20  0  8716  5596  3576 S  N/A  0.3 0:00.00 -bash
+ 607 messagebus  20  0  8504  5012  4120 S  N/A  0.2 0:00.12 /usr/bin/dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation
+1123 u3          20  0  8232  4552  4168 S  N/A  0.2 0:00.00 /usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activation
+ 984 srm-1        20  0  8232  4544  4160 S  N/A  0.2 0:00.00 /usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activation
+1429 rostislav   20  0  8232  4544  4160 S  N/A  0.2 0:00.00 /usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activation
+1546 u3          20  0  8192  4344  3156 R  N/A  0.2 0:00.00 htop -s PERCENT_MEM
+ 657 dhcpcd      20  0 10516  4312  3144 S  N/A  0.2 0:00.00 dhcpcd: enp0s3 [ip4] [ip6]
+ 974 srm-1        20  0 24720  3892  2064 S  N/A  0.2 0:00.00 (sd-pam)
+1419 rostislav   20  0 24720  3872  2040 S  N/A  0.2 0:00.00 (sd-pam)
+1113 u3          20  0 24720  3868  2040 S  N/A  0.2 0:00.00 (sd-pam)
+1145 root        20  0 24468  3816  2000 S  N/A  0.2 0:00.00 (sd-pam)
+ 983 srm-1        20  0  7232  3676  3400 S  N/A  0.2 0:00.00 /usr/bin/mpris-proxy
+1428 rostislav   20  0  7232  3628  3356 S  N/A  0.2 0:00.00 /usr/bin/mpris-proxy
+1122 u3          20  0  7232  3472  3200 S  N/A  0.2 0:00.00 /usr/bin/mpris-proxy
+1531 srm-1        20  0  7076  3340  3064 S  N/A  0.2 0:00.00 bash /home/srm-1/lab3/script32
+ 601 root        20  0  6876  2812  2564 S  N/A  0.1 0:00.00 /usr/sbin/cron -f
+1165 root        20  0  8160  2732  2496 S  N/A  0.1 0:00.00 /sbin/agetty -o -- \u --noreset --noclear - linux
+ 658 root        20  0 10520  2688  1592 S  N/A  0.1 0:00.00 dhcpcd: [privileged proxy] enp0s3 [ip4] [ip6]
+ 705 dhcpcd      20  0 10520  2472  1376 S  N/A  0.1 0:00.00 dhcpcd: [DHCP6 proxy] fe80::cf91:66bb:4c83:fc9c
+ 722 dhcpcd      20  0 10520  2472  1376 S  N/A  0.1 0:00.00 dhcpcd: [DHCP6 proxy] fd17:625c:f037:2:bf17:5fb7:6941:51c0
+1326 dhcpcd      20  0 10520  2472  1376 S  N/A  0.1 0:00.00 dhcpcd: [DHCP6 proxy] fd17:625c:f037:2:a00:27ff:fef3:7154
+ 771 dhcpcd      20  0 10520  2408  1312 S  N/A  0.1 0:00.00 dhcpcd: [BOOTP proxy] 10.0.2.15
+ 704 dhcpcd      20  0 10520  2344  1248 S  N/A  0.1 0:00.00 dhcpcd: [BPF ARP] enp0s3 10.0.2.15
+F1 Help  F2 Setup  F3 Search  F4 Filter  F5 Tree  F6 SortBy  F7 Nice-  F8 Nice+  F9 Kill  F10 Quit
+```
+
+**Дерево процессов в htop и поиск sshd**
+
+```text
+CPU 0    0.0%       Tasks: 43, 1 thr, 95 kthr; 1 running
+CPU 1    0.0%       Load average: 0.31 0.09 0.03
+Mem 125M/1.93G      Uptime: 00:01:36
+Swp   0K/1.08G
+Main    I/O
+
+ PID USER       PRI NI  VIRT   RES   SHR S CPU% MEM%   TIME+ Command
+   1 root        20  0 23856 14640 10652 S  N/A  0.7 0:00.64 /sbin/init
+ 275 root        20  0 67468 28164 26776 S  N/A  1.4 0:00.13 └─ /usr/lib/systemd/systemd-journald
+ 326 systemd-ti  20  0 91912  8084  6940 S  N/A  0.4 0:00.02 └─ /usr/lib/systemd/systemd-timesyncd
+ 334 systemd-ti  20  0 91912  8084     0 S  N/A  0.4 0:00.00    └─ /usr/lib/systemd/systemd-timesyncd
+ 332 root        20  0 35496  9776  7776 S  N/A  0.5 0:00.05 └─ /usr/lib/systemd/systemd-udevd
+ 601 root        20  0  6876  2812  2564 S  N/A  0.1 0:00.00 └─ /usr/sbin/cron -f
+ 607 messagebus  20  0  8504  5012  4120 S  N/A  0.2 0:00.12 └─ /usr/bin/dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation
+ 615 root        20  0 19096  9168  7808 S  N/A  0.5 0:00.10 └─ /usr/lib/systemd/systemd-logind
+ 651 root        20  0 17536  6804  5808 S  N/A  0.3 0:00.00 └─ /usr/sbin/wpa_supplicant -u -s -O DIR=/run/wpa_supplicant GROUP=netdev
+ 657 dhcpcd      20  0 10516  4312  3144 S  N/A  0.2 0:00.00 └─ dhcpcd: enp0s3 [ip4] [ip6]
+ 658 root        20  0 10520  2688  1592 S  N/A  0.1 0:00.00    └─ dhcpcd: [privileged proxy] enp0s3 [ip4] [ip6]
+ 704 dhcpcd      20  0 10520  2344  1248 S  N/A  0.1 0:00.00       └─ dhcpcd: [BPF ARP] enp0s3 10.0.2.15
+ 705 dhcpcd      20  0 10520  2472  1376 S  N/A  0.1 0:00.00       └─ dhcpcd: [DHCP6 proxy] fe80::cf91:66bb:4c83:fc9c
+ 722 dhcpcd      20  0 10520  2472  1376 S  N/A  0.1 0:00.00       └─ dhcpcd: [DHCP6 proxy] fd17:625c:f037:2:bf17:5fb7:6941:51c0
+ 771 dhcpcd      20  0 10520  2408  1312 S  N/A  0.1 0:00.00       └─ dhcpcd: [BOOTP proxy] 10.0.2.15
+1326 dhcpcd      20  0 10520  2472  1376 S  N/A  0.1 0:00.00       └─ dhcpcd: [DHCP6 proxy] fd17:625c:f037:2:a00:27ff:fef3:7154
+ 659 dhcpcd      20  0 10504  2256  1184 S  N/A  0.1 0:00.00       └─ dhcpcd: [network proxy] enp0s3 [ip4] [ip6]
+ 661 dhcpcd      20  0 10496  2128  1120 S  N/A  0.1 0:00.00       └─ dhcpcd: [control proxy] enp0s3 [ip4] [ip6]
+ 972 srm-1        20  0 22204 12164  9932 S  N/A  0.6 0:00.04 └─ /usr/lib/systemd/systemd --user
+ 974 srm-1        20  0 24720  3892  2064 S  N/A  0.2 0:00.00    └─ (sd-pam)
+ 983 srm-1        20  0  7232  3676  3400 S  N/A  0.2 0:00.00    └─ /usr/bin/mpris-proxy
+ 984 srm-1        20  0  8232  4544  4160 S  N/A  0.2 0:00.00    └─ /usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activation
+1093 root        20  0 19848 12484 10488 S  N/A  0.6 0:00.01 └─ sshd-session: root [priv]
+1159 root        20  0 20108  8260  6088 S  N/A  0.4 0:00.00    └─ sshd-session: root@pts/1
+1160 root        20  0  8716  5596  3576 S  N/A  0.3 0:00.00       └─ -bash
+1111 u3          20  0 22204 12144  9912 S  N/A  0.6 0:00.04 └─ /usr/lib/systemd/systemd --user
+1113 u3          20  0 24720  3868  2040 S  N/A  0.2 0:00.00    └─ (sd-pam)
+1122 u3          20  0  7232  3472  3200 S  N/A  0.2 0:00.00    └─ /usr/bin/mpris-proxy
+1123 u3          20  0  8232  4552  4168 S  N/A  0.2 0:00.00    └─ /usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activation
+1143 root        20  0 22068 12412 10180 S  N/A  0.6 0:00.06 └─ /usr/lib/systemd/systemd --user
+1145 root        20  0 24468  3816  2000 S  N/A  0.2 0:00.00    └─ (sd-pam)
+1165 root        20  0  8160  2732  2496 S  N/A  0.1 0:00.00 └─ /sbin/agetty -o -- \u --noreset --noclear - linux
+1217 root        20  0  9668  6304  5400 S  N/A  0.3 0:00.01 └─ login -- u3
+1227 u3          20  0  8808  5644  3492 S  N/A  0.3 0:00.01    └─ -bash
+1546 u3          20  0  8192  4344  3156 R  N/A  0.2 0:00.00       └─ htop -s PERCENT_MEM
+1327 root        20  0 19848 12516 10596 S  N/A  0.6 0:00.01 └─ sshd-session: root [priv]
+1334 root        20  0 20108  7360  5188 S  N/A  0.4 0:00.00    └─ sshd-session: root@notty
+1397 root        20  0 11772  7728  6496 S  N/A  0.4 0:00.02 └─ sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups
+1417 rostislav   20  0 22216 12208  9964 S  N/A  0.6 0:00.05 └─ /usr/lib/systemd/systemd --user
+1419 rostislav   20  0 24720  3872  2040 S  N/A  0.2 0:00.00    └─ (sd-pam)
+1428 rostislav   20  0  7232  3628  3356 S  N/A  0.2 0:00.00    └─ /usr/bin/mpris-proxy
+F3 Next   S-F3 Prev   Esc Cancel   Search: sshd
+```
+
+Цепочка от оболочки до PID 1 по выводу `ps` совпала с `pstree -sp "$$"`. Для процесса `sleep` с PID 1091 отправлен SIGTERM. Второй процесс с PID 1500 после SIGSTOP перешёл в состояние `Ts`, после SIGCONT вернулся в `Ss` и завершился по SIGKILL.
+
+```text
+PID    PPID USER     STAT COMMAND
+   1460    1459 srm-1     Ss   bash
+    PID    PPID USER     STAT COMMAND
+   1459    1452 srm-1     S    sshd-session
+    PID    PPID USER     STAT COMMAND
+   1452    1397 root     Ss   sshd-session
+    PID    PPID USER     STAT COMMAND
+   1397       1 root     Ss   sshd
+    PID    PPID USER     STAT COMMAND
+      1       0 root     Ss   systemd
+systemd(1)---sshd(1397)---sshd-session(1452)---sshd-session(1459)---bash(1460)---pstree(1486)
+1091 sleep 600
+    PID TTY          TIME CMD
+STOP
+    PID    PPID USER     STAT CMD
+   1500    1499 srm-1     Ts   sleep 600
+CONT
+    PID    PPID USER     STAT CMD
+   1500    1499 srm-1     Ss   sleep 600
+KILL
+    PID    PPID USER     STAT CMD
+```
+
+Полный код `script32` приведён в [приложении Б](#appendix-b).
+
+**Фоновое задание.** Скрипт каждые две секунды записывает время, PID и текущий PPID в `~/script32.log`. Задание 2337 переведено на передний план, остановлено сочетанием Ctrl+Z, продолжено в фоне и завершено.
+
+```text
+cd lab3; ./script32 &
+[1] 2337
+srm-1@rost:~/lab3$ jobs -l; echo $!; fg
+[1]+  2337 Running                 ./script32 &
+2337
+./script32
+^Z
+[1]+  Stopped                 ./script32
+srm-1@rost:~/lab3$ jobs; bg; jobs; kill %1; wait; exit
+[1]+  Stopped                 ./script32
+[1]+ ./script32 &
+[1]+  Running                 ./script32 &
+[1]+  Terminated              ./script32
+logout
+Connection to 127.0.0.1 closed.
+```
+
+**Закрытие SSH-сессии.** При обычном `exit` оба процесса продолжили работу. Для повторного опыта в интерактивной оболочке входа включена опция `shopt -s huponexit`. После выхода Bash отправил SIGHUP, и работу продолжил только экземпляр с `nohup`.
+
+| Условия запуска | PID | PPID до выхода | После выхода |
+|---|---|---|---|
+| `&` | 1531 | 1527 | Продолжил работу, PPID 1 |
+| `nohup` и `&` | 1579 | 1575 | Продолжил работу, PPID 1 |
+| `huponexit` и `&` | 1782 | 1778 | Завершился |
+| `huponexit`, `nohup` и `&` | 1819 | 1815 | Продолжил работу, PPID 1 |
+
+После завершения оболочки оставшиеся процессы перешли под управление PID 1. По окончании эксперимента все экземпляры `script32` остановлены. Сохранены первый журнал и повторная проверка (выводы приведены выше).
+
+```text
+2026-12-16T04:15:45-05:00 PID=1531 PPID=1527
+2026-12-16T04:15:47-05:00 PID=1531 PPID=1
+2026-12-16T04:15:49-05:00 PID=1531 PPID=1
+2026-12-16T04:15:49-05:00 PID=1579 PPID=1575
+2026-12-16T04:15:51-05:00 PID=1579 PPID=1
+2026-12-16T04:15:53-05:00 PID=1579 PPID=1
+2026-12-16T04:15:53-05:00 PID=1782 PPID=1778
+2026-12-16T04:15:58-05:00 PID=1819 PPID=1815
+2026-12-16T04:16:00-05:00 PID=1819 PPID=1
+2026-12-16T04:16:02-05:00 PID=1819 PPID=1
+```
+
+## 6. Аудит безопасности в паспорте системы
+
+Версия V3 создана отдельным файлом на основе V2. В актуальной редакции код сокращён до 193 строк, комментарии, сообщения и заголовки приведены на английском. Сохранены этапы сбора данных, формирования отчёта, записи журнала и удаления временных файлов. Полный код приведён в [приложении В](#appendix-c).
+
+В паспорт добавлены пять разделов: пользователи (UID, группы, последний вход, изменение пароля), действующие параметры SSH с отметкой источника значения, топ-5 процессов по памяти, подозрительные учётные записи и SUID-файлы в /usr/bin и /usr/sbin.
+
+| Учётная запись | Условия | Результат |
+|---|---|---|
+| `root` | Прямой запуск актуальной редакции | Два успешных запуска 17 декабря с различными путями отчёта |
+| `srm-1` | Группа sudo | Два успешных запуска предыдущей редакции V3 16 декабря; повторная проверка новой редакции через sudo требует пароля |
+| `u1` | Ограниченное правило sudo | Отказ при проверке новой редакции, код 1 |
+
+Команды повторной проверки:
 
 ```bash
+cd /root/lab3
+./script_passport_v3.sh
+./script_passport_v3.sh PASSPORT/second.txt
+cat PASSPORT/inventory.txt
+tail -n 2 PASSPORT/log/report.log
+```
+
+**Актуальный паспорт системы** — вывод запуска из root 17 декабря.
+
+```text
+Format v3 | access mode root | user root
+
+=== Host information ===
+Thu Dec 17 03:43:37 EST 2026
+rost
+
+=== User information ===
+root
+rostislav seat0        Dec 16 12:02
+rostislav tty1         Dec 16 12:02
+
+=== Current directory ===
+/root/lab3
+Lab03.zip
+Lab03_Report.md
+PASSPORT
+apt.log
+editor
+evidence
+install.log
+lab3_ed25519.pub
+script31
+script32
+script_passport_v3.sh
+script_passport_v3.sh.full.bak
+sshd.orig
+u1
+
+=== Kernel and architecture ===
+Linux 6.12.113+deb13-amd64 x86_64
+
+=== OS version ===
+Debian GNU/Linux 13 (trixie)
+=== CPU model and frequency ===
+Model name:                              Intel(R) Core(TM) Ultra 5 125H
+cpu MHz		: 2995.198
+=== Logical CPUs ===
+CPU(s):                                  2
+=== CPU cache ===
+L1d cache:                               96 KiB (2 instances)
+L1i cache:                               128 KiB (2 instances)
+L2 cache:                                4 MiB (2 instances)
+L3 cache:                                36 MiB (2 instances)
+
+=== Memory amount ===
+MemTotal:        2021028 kB
+=== Motherboard ===
+	Manufacturer: Oracle Corporation
+	Product Name: VirtualBox
+=== BIOS ===
+	Version: VirtualBox
+	Release Date: 12/01/2006
+
+=== PCI device ===
+00:00.0 Host bridge: Intel Corporation 440FX - 82441FX PMC [Natoma] (rev 02)
+00:01.0 ISA bridge: Intel Corporation 82371SB PIIX3 ISA [Natoma/Triton II]
+00:01.1 IDE interface: Intel Corporation 82371AB/EB/MB PIIX4 IDE (rev 01)
+00:02.0 VGA compatible controller: VMware SVGA II Adapter
+00:03.0 Ethernet controller: Intel Corporation 82540EM Gigabit Ethernet Controller (rev 02)
+00:04.0 System peripheral: InnoTek Systemberatung GmbH VirtualBox Guest Service
+00:05.0 Multimedia audio controller: Intel Corporation 82801AA AC'97 Audio Controller (rev 01)
+00:06.0 USB controller: Apple Inc. KeyLargo/Intrepid USB
+00:07.0 Bridge: Intel Corporation 82371AB/EB/MB PIIX4 ACPI (rev 08)
+00:0b.0 USB controller: Intel Corporation 82801FB/FBM/FR/FW/FRW (ICH6 Family) USB2 EHCI Controller
+00:0d.0 SATA controller: Intel Corporation 82801HM/HEM (ICH8M/ICH8M-E) SATA Controller [AHCI mode] (rev 02)
+
+=== Users ===
+USER	UID	GROUPS	LAST LOGIN	LAST PASSWORD CHANGE
+root	0	root	Wed Dec 16 16:10:16 -0500 2026	Oct 18, 2026
+rostislav	1000	rostislav cdrom floppy audio dip video plugdev users netdev bluetooth	Wed Dec 16 12:02:25 -0500 2026	Oct 18, 2026
+u1	1002	u1 project	Wed Dec 16 13:39:45 -0500 2026	Dec 16, 2026
+u2	1003	u2 project	no data	Dec 16, 2026
+u3	1004	u3 project	Wed Dec 16 13:41:33 -0500 2026	Dec 16, 2026
+u4	1005	u4 sec2read	no data	Dec 16, 2026
+u5	1006	u5 sec2read	no data	Dec 16, 2026
+srm-1	1001	srm-1 sudo users	Thu Dec 17 02:58:14 -0500 2026	Dec 16, 2026
+
+=== sshd settings ===
+port 22 [default]
+logingracetime 30 [configured]
+maxauthtries 2 [configured]
+permitrootlogin no [configured]
+pubkeyauthentication yes [configured]
+passwordauthentication no [configured]
+
+=== Top 5 processes by memory ===
+    PID    PPID USER                 %MEM COMMAND
+    276       1 root                  1.1 systemd-journal
+      1       0 root                  0.7 systemd
+    925       1 rostislav             0.6 systemd
+    333       1 root                  0.4 systemd-udevd
+    666       1 root                  0.4 systemd-logind
+
+=== Suspicious accounts ===
+Empty password fields:
+(none)
+UID 0 accounts other than root:
+(none)
+
+=== SUID files ===
+/usr/bin/chfn
+/usr/bin/chsh
+/usr/bin/gpasswd
+/usr/bin/mount
+/usr/bin/newgrp
+/usr/bin/passwd
+/usr/bin/su
+/usr/bin/sudo
+/usr/bin/umount
+```
+
+**Последние две записи журнала.**
+
+```text
+2026-12-17T03:43:37-05:00 format=v3 user=root mode=root output=PASSPORT/inventory.txt
+2026-12-17T03:43:37-05:00 format=v3 user=root mode=root output=PASSPORT/second.txt
+```
+
+## Ответы на контрольные вопросы
+
+### 1. Парольная фраза SSH-ключа
+
+Фраза шифрует закрытый ключ на диске. При копировании файла злоумышленнику придётся сначала подобрать фразу или иным способом получить доступ к расшифрованному ключу.
+
+### 2. Отпечаток ключа сервера
+
+По отпечатку сверяют, что сервер предъявил ожидаемый публичный ключ. При первом подключении подтверждённый ключ попадает в `known_hosts`. Если для того же адреса и порта предъявляется другой ключ, клиент выдаёт предупреждение о возможной подмене и при обычных настройках блокирует соединение до проверки причины.
+
+### 3. Одинаковые пароли в shadow
+
+Обычно одинаковые пароли дают различные записи из-за случайных солей. Установить совпадение простым сравнением строк нельзя. Сравнение возможно при одинаковых параметрах и соли либо при проверке конкретной догадки отдельно по каждой записи.
+
+### 4. Атрибуты доступа
+
+| Атрибут | Сокращённое название | Для файла | Для каталога |
+|---|---|---|---|
+| `r` | Read | Чтение содержимого | Список имён |
+| `w` | Write | Изменение содержимого | Создание, удаление и переименование записей при наличии `x` |
+| `x` | Execute / Search | Запуск программы | Проход и обращение к известному имени |
+| SUID | Set User ID | Эффективный UID владельца для исполняемого файла при поддержке SUID | Как правило, без эффекта на Linux |
+| SGID | Set Group ID | Эффективный GID группы-владельца для исполняемого файла | Наследование группы каталога; новые подкаталоги наследуют бит SGID |
+| Sticky bit | Sticky | На обычных файлах современного Linux практического эффекта нет | Удаление и переименование ограничены владельцем файла, владельцем каталога и привилегированным пользователем |
+
+### 5. Почему для удаления важен каталог
+
+Удаление убирает запись с именем из родительского каталога. Требуются права записи и прохода по этому каталогу. Sticky bit дополнительно ограничивает, кто может убрать или переименовать запись.
+
+### 6. ACL для отдельного пользователя и для sec2
+
+```
+setfacl -m u:u3:rwx /DATA/shared.txt
+```
+
+Для варианта `sec2` с ACL на отдельной копии оставляют владельца `u1`; `u4` и `u5` получают `r-x` на каталоги и `r--` на существующие обычные файлы. Остальным закрывают доступ. Следующий пример рассчитан на свежий каталог с одним уже созданным файлом.
+
+```
+chown u1:u1 /DATA/sec2-acl /DATA/sec2-acl/notes.txt
+chmod 0700 /DATA/sec2-acl
+chmod 0600 /DATA/sec2-acl/notes.txt
+setfacl -m u:u4:rx,u:u5:rx /DATA/sec2-acl
+setfacl -m u:u4:r,u:u5:r /DATA/sec2-acl/notes.txt
+setfacl -d -m u::rwx,u:u4:rx,u:u5:rx,g::---,m::rx,o::--- /DATA/sec2-acl
+getfacl /DATA/sec2-acl /DATA/sec2-acl/notes.txt
+```
+
+ACL по умолчанию наследуется. У обычных файлов, создаваемых с режимом `0666`, эффективный `x` будет снят маской ACL. У подкаталогов, создаваемых с `0777`, доступ `r-x` сохранится. Приложение, создающее файл с более строгим режимом, может ограничить эффективное чтение.
+
+### 7. su, su - и sudo
+
+`su` открывает оболочку целевого пользователя с сохранением текущего каталога и части окружения, `su -` загружает окружение входа и переходит в домашний каталог цели. При вызове обычным пользователем обе формы обычно запрашивают пароль целевой записи. `sudo` проверяет полномочия вызывающего, обычно запрашивает его собственный пароль и запускает разрешённую команду. Это упрощает делегирование и аудит административных действий.
+
+### 8. Подстановочные знаки в sudoers
+
+Шаблон аргументов может совпасть с пробелами, дополнительными параметрами и неожиданными именами. Разрешение на одну предполагаемую операцию тогда фактически охватывает другие аргументы. Для лабораторной использованы точные пары «команда и имя пользователя».
+
+### 9. SIGTERM и SIGKILL
+
+SIGTERM допускает обработку. Программа может записать состояние, закрыть файлы и завершиться. SIGKILL обрабатывается ядром принудительно. Пользовательский обработчик этого сигнала невозможен.
+
+### 10. Фоновые процессы и SIGHUP
+
+При закрытии SSH оболочка или терминальный механизм может послать SIGHUP. В интерактивной login-оболочке Bash опция `huponexit` включает его рассылку заданиям при выходе. `nohup` устанавливает игнорирование SIGHUP. После завершения родительской оболочки оставшийся процесс переподчиняется PID 1 либо другому subreaper, поэтому PPID меняется.
+
+### 11. Зомби-процесс
+
+Зомби уже завершился, однако ядро хранит его PID и код завершения до вызова `wait` родителем. `kill -9` не удаляет такую запись. Запись исчезает, когда родитель или новый процесс-усыновитель забирает статус завершения.
+
+### 12. Эффективная конфигурация SSH
+
+`grep` показывает текст выбранного файла. `sshd -T` обрабатывает настройки и выводит эффективные значения вместе со значениями по умолчанию. Например, `Port` может присутствовать только в закомментированной строке `#Port 22`, а `sshd -T` выводит действующий порт 22. При условных блоках контекст подключения задаётся через `-C`.
+
+### 13. SUID у исполняемого файла root
+
+При запуске такого файла пользовательский процесс получает эффективный UID 0, если ядро применяет SUID. Уязвимость или возможность произвольно открывать и изменять файлы в такой программе может дать доступ к системным данным и конфигурации от имени root.
+
+## Вывод
+
+В Debian проверены вход по паролю и по ключу, групповые права, ограничения sudo и управление процессами. Опыт с SIGHUP показал, что результат выхода из SSH зависит от настройки оболочки. В итоговой конфигурации SSH разрешён вход пользователей по ключу, вход root отключён. Аудит V3 не обнаружил пустых полей пароля и дополнительных записей с UID 0.
+
+## Справочные страницы
+
+- Режим проверки `sshd -T`. [sshd(8), Debian 13](https://manpages.debian.org/trixie/openssh-server/sshd.8.en.html)
+- Проверка полномочий `sudo`. [sudo(8), Debian 13](https://manpages.debian.org/trixie/sudo/sudo.8.en.html)
+- Изменения учёта входов. [Примечания к выпуску Debian 13](https://www.debian.org/releases/trixie/release-notes/)
+
+## Приложения
+
+<a id="appendix-a"></a>
+
+### Приложение А. Скрипт `script31`
+
+```
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -euo pipefail
 
-usage() {
-    echo "Usage: $0 <user_count> <starting_number>"
-    echo "Example: $0 5 1"
-}
-
-die() {
-    echo "Error: $*" >&2
-    exit 1
-}
-
-if [[ $# -ne 2 ]]; then
-    usage
+if (( $# != 2 )) || [[ ! $1 =~ ^[1-9][0-9]{0,8}$ || ! $2 =~ ^[1-9][0-9]{0,8}$ ]]; then
+    printf 'Usage: %s COUNT START (positive decimal integers)\n' "$0" >&2
+    exit 2
+fi
+if (( EUID != 0 )); then
+    printf 'Run this script as root.\n' >&2
     exit 1
 fi
 
 count=$1
 start=$2
-
-[[ "$count" =~ ^[1-9][0-9]*$ ]] || die "user_count must be a positive integer."
-[[ "$start" =~ ^[1-9][0-9]*$ ]] || die "starting_number must be a positive integer."
-
-if (( EUID != 0 )); then
-    die "Run this script as root: sudo $0 $count $start"
-fi
-
-for ((i = start; i < start + count; i++)); do
-    username="u${i}"
-    password="DerParol${i}"
-
-    if id "$username" &>/dev/null; then
-        echo "Skipping existing user: $username"
+for ((number = start; number < start + count; number++)); do
+    user="u$number"
+    if id "$user" >/dev/null 2>&1; then
+        printf 'Skipping existing user %s\n' "$user"
         continue
     fi
 
-    useradd --create-home --shell /bin/bash "$username"
-    printf '%s:%s\n' "$username" "$password" | chpasswd
-    echo "Created user: $username"
+    useradd --create-home --user-group --shell /bin/bash "$user"
+    if ! printf '%s:%s\n' "$user" "DerParol$number" | chpasswd; then
+        userdel --remove "$user"
+        printf 'Could not set password for %s\n' "$user" >&2
+        exit 1
+    fi
+    printf 'Created %s\n' "$user"
 done
-
-echo "User creation task completed."
 ```
 
-Сделайте скрипт исполняемым и запустите:
+<a id="appendix-b"></a>
 
-```bash
-chmod +x script31
-sudo ./script31 5 1
+### Приложение Б. Скрипт `script32`
+
 ```
-
-Повторный запуск безопасен: существующие учётные записи пропускаются.
-
-### 3.2.2. Создание группы и добавление пользователей
-
-```bash
-sudo groupadd project
-sudo usermod -aG project u1
-sudo usermod -aG project u2
-
-id u1
-id u2
-```
-
-Одна команда для вывода UID, основного GID и всех групп:
-
-```bash
-for user in u1 u2; do id "$user"; done
-```
-
-Проверка записей системных баз:
-
-```bash
-getent passwd u1 u2
-getent group project
-sudo getent shadow u1
-sudo getent shadow u2
-```
-
-Формат `/etc/passwd`:
-
-| Поле | Назначение |
-|---|---|
-| 1 | Login name |
-| 2 | Password placeholder, normally `x` |
-| 3 | UID |
-| 4 | Primary GID |
-| 5 | GECOS/user information |
-| 6 | Home directory |
-| 7 | Login shell |
-
-В `/etc/shadow` хранится хеш пароля, а также параметры срока действия пароля. Даже одинаковые пароли обычно дают разные хеши из-за случайной соли. Поэтому сравнение строк хешей не позволяет установить, одинаковы ли исходные пароли.
-
-### 3.2.3. Проверка обновления групп в сессии
-
-Проверьте группы:
-
-```bash
-sudo -u u1 id
-sudo -u u2 id
-```
-
-Добавьте `u3` в группу:
-
-```bash
-sudo usermod -aG project u3
-```
-
-Уже открытая сессия `u3` сохраняет прежний набор групп. Для применения изменений необходимо завершить её и войти снова. Проверка новой сессии:
-
-```bash
-id u3
-```
-
-**Артефакты для отчёта:**
-
-```text
-[PASTE script31 CONTENT OR ATTACH THE SCRIPT]
-
-[PASTE id u1 AND id u2 OUTPUT]
-
-[PASTE getent passwd u1 u2 OUTPUT]
-
-[PASTE getent group project OUTPUT]
-
-[PASTE getent shadow u1 AND u2 OUTPUT; MASK HASHES IF THE REPORT IS SHARED]
-```
-
-## 3.3. Часть 3. Права на файлы и каталоги
-
-> Все команды этого раздела выполняются на VM с правами root. Для тестирования используйте `sudo -u USER COMMAND`.
-
-### 3.3.1. Каталог `/DATA`
-
-Участники группы `project` должны иметь полный доступ, остальные — только чтение и проход по каталогу:
-
-```bash
-sudo mkdir -p /DATA
-sudo chown root:project /DATA
-sudo chmod 775 /DATA
-```
-
-Проверка:
-
-```bash
-sudo -u u1 touch /DATA/u1_file.txt
-sudo -u u1 bash -c 'echo "Group write test" >> /DATA/u1_file.txt'
-sudo -u u4 ls -l /DATA
-sudo -u u4 touch /DATA/u4_file.txt
-```
-
-Последняя команда должна завершиться отказом в доступе. Режим `775` означает `rwxrwxr-x`: владелец и группа могут читать, создавать и удалять записи; остальные могут просматривать каталог и проходить через него, но не изменять его содержимое.
-
-### 3.3.2. Каталог `/DATA/sec1` со sticky bit
-
-```bash
-sudo mkdir -p /DATA/sec1
-sudo chmod 1777 /DATA/sec1
-sudo -u u1 touch /DATA/sec1/u1_file.txt
-sudo -u u3 touch /DATA/sec1/u3_file.txt
-```
-
-Проверка удаления чужого файла:
-
-```bash
-sudo -u u1 rm /DATA/sec1/u3_file.txt
-```
-
-Команда должна быть отклонена. Sticky bit ограничивает удаление и переименование файлов владельцем файла, владельцем каталога или root.
-
-### 3.3.3. Каталог `/DATA/sec2`
-
-Создадим отдельную группу для чтения. `u1` будет владельцем и получит полный доступ, `u4` и `u5` — чтение и проход, остальные — никаких прав:
-
-```bash
-sudo groupadd sec2read
-sudo usermod -aG sec2read u4
-sudo usermod -aG sec2read u5
-sudo mkdir -p /DATA/sec2
-sudo chown u1:sec2read /DATA/sec2
-sudo chmod 750 /DATA/sec2
-sudo -u u1 bash -c 'echo "Confidential project data" > /DATA/sec2/data.txt'
-sudo chmod 640 /DATA/sec2/data.txt
-```
-
-Режим каталога `750` даёт владельцу `rwx`, группе `r-x`, остальным — `---`. Режим файла `640` даёт владельцу чтение/запись, группе — чтение, остальным — никаких прав.
-
-Проверка (для `u4` и `u5` изменения дополнительных групп применятся после нового входа):
-
-```bash
-sudo -u u1 cat /DATA/sec2/data.txt
-sudo -u u4 cat /DATA/sec2/data.txt
-sudo -u u5 cat /DATA/sec2/data.txt
-sudo -u u3 ls /DATA/sec2
-```
-
-Последняя команда должна завершиться отказом. Если `sudo -u` не отражает обновлённое членство в группах, проверьте `id u4`/`id u5` и повторите тест в новой пользовательской сессии.
-
-### 3.3.4. SUID-копия nano: безопасная демонстрация
-
-В методическом задании предлагается установить SUID на копию `nano`, принадлежащую root, чтобы произвольный пользователь мог изменять файлы в `/DATA/sec2`. **Не выполняйте это на рабочей системе.** SUID-root для интерактивного текстового редактора даёт пользователю возможность получить привилегированный доступ к произвольным файлам и фактически разрушает границу привилегий. Кроме того, многие редакторы и системные сборки специально сбрасывают повышенные привилегии, поэтому такой эксперимент не гарантирует ожидаемого поведения.
-
-Для документирования риска можно выполнить только безопасную проверку существующих SUID-файлов:
-
-```bash
-sudo find /usr/bin /usr/sbin -type f -perm -4000 -printf '%M %u:%g %p\n' 2>/dev/null
-sudo find /usr/bin /usr/sbin -type f -perm -4000 -name passwd -ls
-```
-
-Если преподаватель требует показать сам механизм SUID, используйте отдельную одноразовую VM и согласуйте с преподавателем безопасный тестовый исполняемый файл. Не выдавайте SUID-root интерактивному редактору на системе с личными данными или сетевым доступом.
-
-### 3.3.5. Проверка владельцев и прав
-
-```bash
-sudo ls -ld /DATA /DATA/sec1 /DATA/sec2
-sudo ls -l /DATA
-sudo ls -l /DATA/sec1
-sudo ls -l /DATA/sec2
-sudo stat -c '%A %a %U:%G %n' /DATA /DATA/sec1 /DATA/sec2 \
-    /DATA/sec2/data.txt
-```
-
-**Сводная таблица ожидаемых прав:**
-
-| Объект | Владелец:группа | Режим | Назначение |
-|---|---|---:|---|
-| `/DATA` | `root:project` | `775` | Группа project изменяет содержимое, остальные читают |
-| `/DATA/sec1` | `root:root` | `1777` | Общая запись со sticky bit |
-| `/DATA/sec2` | `u1:sec2read` | `750` | u1 — полный доступ, группа — чтение/проход, остальные закрыты |
-| `/DATA/sec2/data.txt` | `u1:sec2read` | `640` | u1 — чтение/запись, группа — чтение |
-
-Вставьте реальный вывод `stat` и результаты проверок доступа.
-
-## 3.4. Часть 4. Аутентификация SSH по ключам
-
-### 3.4.1. Генерация ключа на основном компьютере
-
-```bash
-ssh-keygen -t ed25519 -C "student-key"
-```
-
-Задайте парольную фразу. Закрытый ключ обычно находится в `~/.ssh/id_ed25519`, открытый — в `~/.ssh/id_ed25519.pub`. Закрытый ключ нельзя передавать на сервер.
-
-### 3.4.2. Установка открытого ключа
-
-На Linux/macOS:
-
-```bash
-ssh-copy-id -i ~/.ssh/id_ed25519.pub -p 2221 student-1@127.0.0.1
-```
-
-Если `ssh-copy-id` отсутствует или используется Windows PowerShell:
-
-```powershell
-scp -P 2221 $env:USERPROFILE\.ssh\id_ed25519.pub student-1@127.0.0.1:/home/student-1/id_ed25519.pub
-```
-
-Затем на VM:
-
-```bash
-mkdir -p ~/.ssh
-chmod 700 ~/.ssh
-cat ~/id_ed25519.pub >> ~/.ssh/authorized_keys
-chmod 600 ~/.ssh/authorized_keys
-rm -f ~/id_ed25519.pub
-```
-
-Проверьте подключение с основного компьютера:
-
-```bash
-ssh -i ~/.ssh/id_ed25519 -p 2221 student-1@127.0.0.1
-```
-
-### 3.4.3. Отключение входа root и парольной аутентификации
-
-Перед изменением настроек оставьте текущую рабочую SSH-сессию открытой и откройте вторую. На VM настройте:
-
-```text
-PermitRootLogin no
-PubkeyAuthentication yes
-AuthorizedKeysFile .ssh/authorized_keys
-PasswordAuthentication no
-```
-
-Проверка и перезапуск:
-
-```bash
-sudo sshd -t
-sudo sshd -T | grep -E '^(permitrootlogin|pubkeyauthentication|authorizedkeysfile|passwordauthentication) '
-sudo systemctl restart ssh
-```
-
-Ожидаемые эффективные параметры:
-
-```text
-permitrootlogin no
-pubkeyauthentication yes
-authorizedkeysfile .ssh/authorized_keys
-passwordauthentication no
-```
-
-Проверки с основного компьютера:
-
-```bash
-ssh -i ~/.ssh/id_ed25519 -p 2221 student-1@127.0.0.1
-ssh -p 2221 root@127.0.0.1
-ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password \
-    -p 2221 student-1@127.0.0.1
-```
-
-Первая команда должна успешно подключиться, две последние — завершиться отказом.
-
-Копирование `script31` с VM на основной компьютер с ключом:
-
-```bash
-scp -i ~/.ssh/id_ed25519 -P 2221 \
-    student-1@127.0.0.1:/home/student-1/script31 ./script31
-```
-
-Если файл находится в другом каталоге, укажите фактический путь.
-
-**Артефакты для отчёта:**
-
-```text
-[PASTE EFFECTIVE SSH PARAMETERS HERE]
-
-[PASTE SUCCESSFUL KEY LOGIN RESULT HERE]
-
-[PASTE ROOT LOGIN DENIAL AND PASSWORD LOGIN DENIAL HERE]
-
-[PASTE SCP COMMAND AND RESULT HERE]
-```
-
-## 3.5. Часть 5. su, sudo, процессы и фоновый запуск
-
-### 3.5.1. Настройка sudo для студента
-
-```bash
-sudo apt install -y sudo
-sudo usermod -aG sudo student-1
-```
-
-Завершите пользовательскую сессию и войдите заново. Затем:
-
-```bash
-sudo -l
-sudo id
-```
-
-Сравните окружение:
-
-```bash
-pwd
-echo "$HOME"
-env | head
-su student-1
-pwd
-echo "$HOME"
-exit
-su - student-1
-pwd
-echo "$HOME"
-exit
-```
-
-`su` переключает пользователя, сохраняя значительную часть текущего окружения; `su -` имитирует полноценный вход; `sudo` запускает конкретную команду с разрешёнными привилегиями.
-
-### 3.5.2. Ограниченное правило sudo для u1
-
-Создайте файл безопасным способом:
-
-```bash
-sudo visudo -f /etc/sudoers.d/u1
-```
-
-Содержимое:
-
-```text
-u1 ALL=(root) /usr/bin/passwd [A-Za-z0-9_]*, !/usr/bin/passwd root
-```
-
-Проверьте путь к `passwd`:
-
-```bash
-command -v passwd
-```
-
-Права и синтаксис:
-
-```bash
-sudo chmod 0440 /etc/sudoers.d/u1
-sudo visudo -c
-sudo -l -U u1
-```
-
-Проверки:
-
-```bash
-sudo -u u1 sudo /usr/bin/passwd u2
-sudo -u u1 sudo /usr/bin/passwd root
-sudo -u u1 sudo /usr/bin/ls /root
-```
-
-Первая команда должна разрешаться, две следующие — запрещаться. Правило с шаблоном аргументов может иметь нюансы интерпретации в sudoers и не является универсальным способом ограничения сложных команд. Для строгой политики предпочтительнее отдельная проверенная команда-обёртка, которая принимает ровно один допустимый логин и проверяет его. В рамках лабораторной обязательно проверьте фактическое поведение на установленной версии sudo и опишите результат. Не добавляйте широкие разрешения вида `NOPASSWD: ALL`.
-
-Попытка обхода через дополнительные аргументы:
-
-```bash
-sudo -u u1 sudo /usr/bin/passwd --help
-sudo -u u1 sudo /usr/bin/passwd root
-```
-
-Зафиксируйте фактический результат. Не считайте правило безопасным, пока не проверили все варианты аргументов.
-
-### 3.5.3. Установка и просмотр htop
-
-```bash
-sudo apt install -y htop
-htop
-```
-
-В `htop`:
-
-- `F6` — выбор сортировки, выберите `PERCENT_MEM`;
-- `F5` — древовидный режим;
-- `F3` — поиск `sshd`;
-- `F10` — выход.
-
-### 3.5.4. Дерево процессов SSH-сессии
-
-```bash
-ps -eo pid,ppid,user,stat,cmd --forest
-pstree -p
-```
-
-Найдите PID оболочки:
-
-```bash
-echo "$$"
-ps -p "$$" -o pid,ppid,user,stat,cmd
-pstree -sp "$$"
-```
-
-Для ручного построения цепочки повторяйте `ps -p PARENT_PID -o pid,ppid,user,stat,cmd` для каждого PPID, пока не дойдёте до PID 1 (`systemd`).
-
-### 3.5.5. Сигналы процесса
-
-Во второй SSH-сессии:
-
-```bash
-sleep 600
-```
-
-В первой сессии найдите процесс:
-
-```bash
-pgrep -a -x sleep
-ps -C sleep -o pid,ppid,user,stat,cmd
-```
-
-Завершение через SIGTERM:
-
-```bash
-kill -TERM <PID>
-```
-
-Повторите `sleep 600`, затем завершите через SIGKILL:
-
-```bash
-kill -KILL <PID>
-```
-
-Проверка остановки и продолжения:
-
-```bash
-sleep 600 &
-sleep_pid=$!
-kill -STOP "$sleep_pid"
-ps -p "$sleep_pid" -o pid,ppid,stat,cmd
-kill -CONT "$sleep_pid"
-ps -p "$sleep_pid" -o pid,ppid,stat,cmd
-kill -TERM "$sleep_pid"
-```
-
-Замените `<PID>` фактическим PID. `SIGTERM` просит процесс завершиться и может быть обработан; `SIGKILL` немедленно завершает процесс и не может быть перехвачен.
-
-### 3.5.6. Скрипт `script32`
-
-Создайте `script32`:
-
-```bash
 #!/usr/bin/env bash
-set -Eeuo pipefail
-
-log_file="${HOME}/script32.log"
+set -euo pipefail
 
 while true; do
-    printf '%s PID=%s PPID=%s\n' \
-        "$(date '+%Y-%m-%d %H:%M:%S')" "$$" "$PPID" >> "$log_file"
+    parent_pid=$(ps -o ppid= -p "$$" | tr -d '[:space:]')
+    printf '%s PID=%s PPID=%s\n' "$(date -Is)" "$$" "$parent_pid" >> "$HOME/script32.log"
     sleep 2
 done
 ```
 
-Запуск и управление заданиями:
+<a id="appendix-c"></a>
+
+### Приложение В. Скрипт `script_passport_v3.sh`
 
 ```bash
-chmod +x script32
-./script32 &
-job_pid=$!
-echo "Background PID: $job_pid"
-jobs -l
-```
+#!/bin/bash
+set -eo pipefail
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
-Верните задание на передний план:
+LOG="PASSPORT/log"
 
-```bash
-fg
-```
+# Stage 1: collect raw hardware data.
+need_tool() {
+    local tool=$1 package=$2 file=$3
+    shift 3
+    if check_tool "$tool" "$package"; then
+        "$@" > "$TMP/$file" 2>&1 || echo "Data is not available" > "$TMP/$file"
+    else
+        echo "Install package $package" > "$TMP/$file"
+    fi
+}
 
-Нажмите `Ctrl+Z`, затем:
+collect_data() {
+    { date; hostname; } > "$TMP/host"
+    { whoami; who; } > "$TMP/user"
+    { pwd; ls; } > "$TMP/directory"
+    uname -s -r -m > "$TMP/kernel"
+    grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"' > "$TMP/os"
+    need_tool lscpu util-linux cpu lscpu
+    grep -m1 'cpu MHz' /proc/cpuinfo > "$TMP/mhz" || true
+    grep '^MemTotal:' /proc/meminfo > "$TMP/memory"
+    need_tool dmidecode dmidecode board "${privileged[@]}" dmidecode -t baseboard
+    need_tool dmidecode dmidecode bios "${privileged[@]}" dmidecode -t bios
+    need_tool lspci pciutils pci lspci
+}
 
-```bash
-jobs -l
-bg
-jobs -l
-```
-
-Завершите процесс:
-
-```bash
-kill "$job_pid"
-```
-
-Если PID изменился из-за перезапуска, получите его из `jobs -l` или `pgrep -af script32`.
-
-### 3.5.7. Эксперимент с SIGHUP и nohup
-
-**Вариант A — обычный фоновый запуск**
-
-В SSH-сессии:
-
-```bash
-./script32 &
-echo $!
-```
-
-Завершите SSH-сессию командой `exit`. В другой сессии:
-
-```bash
-pgrep -af script32
-tail -n 10 ~/script32.log
-```
-
-Обычный фоновый процесс может получить `SIGHUP` при закрытии терминала и завершиться. Конкретное поведение зависит от оболочки и настроек.
-
-**Вариант B — запуск через nohup**
-
-```bash
-nohup ./script32 > ~/script32.nohup.out 2>&1 &
-echo $!
-```
-
-Завершите сессию и проверьте из другой:
-
-```bash
-pgrep -af script32
-tail -n 10 ~/script32.log
-```
-
-Процесс, запущенный через `nohup`, игнорирует `SIGHUP` и обычно продолжает работу после отключения SSH. Его PPID может измениться на PID процесса, который его усыновил, когда исходная оболочка завершилась.
-
-После экспериментов остановите все тестовые процессы:
-
-```bash
-pkill -f '[s]cript32' || true
-```
-
-Проверьте, что процессов не осталось:
-
-```bash
-pgrep -af script32 || echo "No script32 processes are running."
-```
-
-**Артефакты для отчёта:** файл sudoers, вывод `visudo -c`, результаты ограничений, цепочка PID/PPID, `script32`, вывод `jobs`, результаты эксперимента с SIGHUP и nohup.
-
-## 3.6. Часть 6. Аудит безопасности в скрипте инвентаризации
-
-### 3.6.1. Назначение и запуск
-
-Скрипт ниже создаёт отчёт с разделами:
-
-1. Execution context.
-2. Users.
-3. SSH daemon settings.
-4. Top 5 processes.
-5. Suspicious accounts.
-6. SUID files.
-
-Он использует функции `check_privileges`, `check_tool`, `write_section`, `log_run`, `usage`, `die` и `cleanup`; временные файлы удаляются через `trap`, в том числе при `Ctrl+C`.
-
-Сохраните код как `script_passport_v3.sh`. Если исходный `script_passport_v2.sh` существует, сначала сделайте копию:
-
-```bash
-cp script_passport_v2.sh script_passport_v3.sh
-```
-
-Затем перенесите в него требуемые функции и разделы, сохраняя исходную архитектуру сбора данных, обработки и логирования. Код ниже — законченный вариант, который можно использовать как основу или как отдельную реализацию, если исходник недоступен.
-
-### 3.6.2. Полный код `script_passport_v3.sh`
-
-```bash
-#!/usr/bin/env bash
-set -Eeuo pipefail
-
-SCRIPT_VERSION="3.0"
-DEFAULT_REPORT="PASSPORT/inventory.txt"
-REPORT_FILE="$DEFAULT_REPORT"
-LOG_FILE="PASSPORT/inventory.log"
-TEMP_DIR=""
-
-SUDO=()
-
-usage() {
-    cat <<'USAGE'
-Usage: script_passport_v3.sh [-h] [-o REPORT_FILE]
-
-Options:
-  -h              Show this help message.
-  -o REPORT_FILE  Set the output report path.
-                  Default: PASSPORT/inventory.txt
-
-Examples:
-  sudo ./script_passport_v3.sh
-  ./script_passport_v3.sh -o ./reports/security_inventory.txt
-USAGE
+# Stage 2: extract important fields and assemble the report.
+build_report() {
+    write_section 'Host information' "$TMP/host"
+    write_section 'User information' "$TMP/user"
+    write_section 'Current directory' "$TMP/directory"
+    write_section 'Kernel and architecture' "$TMP/kernel"
+    write_section 'OS version' "$TMP/os"
+    echo '=== CPU model and frequency ==='
+    grep '^Model name:' "$TMP/cpu" || echo 'No data'
+    cat "$TMP/mhz"
+    echo '=== Logical CPUs ==='
+    grep '^CPU(s):' "$TMP/cpu" || echo 'No data'
+    echo '=== CPU cache ==='
+    grep -E '^L[0-9]+[di]? cache:' "$TMP/cpu" || echo 'No data'
+    write_section 'Memory amount' "$TMP/memory"
+    echo '=== Motherboard ==='
+    grep -E 'Manufacturer:|Product Name:' "$TMP/board" || cat "$TMP/board"
+    echo '=== BIOS ==='
+    grep -E 'Version:|Release Date:' "$TMP/bios" || cat "$TMP/bios"
+    write_section 'PCI device' "$TMP/pci"
 }
 
 die() {
-    echo "Error: $*" >&2
+    printf '%s\n' "$*" >&2
     exit 1
 }
 
-cleanup() {
-    if [[ -n "${TEMP_DIR:-}" && -d "$TEMP_DIR" ]]; then
-        rm -rf -- "$TEMP_DIR"
-    fi
-}
-
-log_run() {
-    local timestamp
-    timestamp="$(date '+%Y-%m-%d %H:%M:%S')"
-    mkdir -p "$(dirname "$LOG_FILE")"
-    printf '[%s] script=%s report_format=v3 output=%s\n' \
-        "$timestamp" "$0" "$REPORT_FILE" >> "$LOG_FILE"
-}
-
-check_privileges() {
-    if (( EUID == 0 )); then
-        SUDO=()
-        PRIVILEGE_MODE="root"
-        return 0
-    fi
-
-    if id -nG "$USER" 2>/dev/null | tr ' ' '\n' | grep -qx 'sudo'; then
-        if sudo -v; then
-            SUDO=(sudo)
-            PRIVILEGE_MODE="sudo"
-            return 0
-        fi
-    fi
-
-    die "Run this script as root or as a user with working sudo access."
+usage() {
+    printf 'Usage: %s [-h] [REPORT_PATH]\nDefault: PASSPORT/inventory.txt\n' "${0##*/}"
 }
 
 check_tool() {
-    local command_name="$1"
-    local package_name="$2"
-
-    if ! command -v "$command_name" >/dev/null 2>&1; then
-        echo "Warning: '$command_name' is missing. Install package: $package_name" >&2
-        return 1
-    fi
-    return 0
+    command -v "$1" >/dev/null 2>&1 && return 0
+    printf 'Missing %s. Install package %s.\n' "$1" "$2" >&2
+    return 1
 }
 
-run_privileged() {
+check_privileges() {
+    privileged=()
     if (( EUID == 0 )); then
-        "$@"
-    else
-        sudo "$@"
+        privilege_mode=root
+        return
+    fi
+
+    case " $(id -nG) " in
+        *" sudo "*) ;;
+        *) die 'Root or membership in the sudo group is required.' ;;
+    esac
+    check_tool sudo sudo || exit 1
+    sudo -v && [[ $(sudo -n -- id -u) == 0 ]] || die 'Working root sudo access is required.'
+    privileged=(sudo -n -- env LC_ALL=C)
+    privilege_mode=sudo
+}
+
+cleanup() {
+    if [[ -n ${audit_dir:-} ]]; then
+        rm -rf -- "$audit_dir"
     fi
 }
 
 write_section() {
-    local title="$1"
-    local source_file="$2"
+    printf '\n=== %s ===\n' "$1"
+    cat -- "$2"
+}
 
-    {
-        printf '\n## %s\n\n' "$title"
-        if [[ -s "$source_file" ]]; then
-            cat "$source_file"
-        else
-            echo "No data available."
-        fi
-        printf '\n'
-    } >> "$REPORT_FILE"
+log_run() {
+    printf '%s format=v3 user=%s mode=%s output=%q\n' \
+        "$(date -Is)" "$(id -un)" "$privilege_mode" "$report_path" >> "$run_log"
 }
 
 collect_users() {
-    local output_file="$1"
-    local passwd_file="$TEMP_DIR/passwd"
-    local username uid groups last_login password_date
-
-    : > "$output_file"
-    getent passwd > "$passwd_file"
-
-    while IFS=: read -r username _ uid _ _ _ _; do
-        if [[ "$uid" =~ ^[0-9]+$ ]] && (( uid == 0 || uid >= 1000 )); then
-            groups="$(id -nG "$username" 2>/dev/null || echo "Unavailable")"
-
-            last_login="No data"
-            if command -v lastlog2 >/dev/null 2>&1; then
-                last_login="$(run_privileged lastlog2 -u "$username" 2>/dev/null \
-                    | tail -n +2 | head -n 1)"
-                [[ -n "$last_login" ]] || last_login="No data"
-            elif command -v lslogins >/dev/null 2>&1; then
-                last_login="$(lslogins -u -o LAST-LOGIN "$username" 2>/dev/null \
-                    | tail -n +2 | head -n 1)"
-                [[ -n "$last_login" ]] || last_login="No data"
-            fi
-
-            password_date="Unavailable"
-            if command -v chage >/dev/null 2>&1; then
-                password_date="$(run_privileged env LC_ALL=C chage -l "$username" 2>/dev/null \
-                    | awk -F': ' '/Last password change/ {print $2; exit}')"
-                [[ -n "$password_date" ]] || password_date="No data"
-            fi
-
-            printf 'User: %s\nUID: %s\nGroups: %s\nLast login: %s\nLast password change: %s\n\n' \
-                "$username" "$uid" "$groups" "$last_login" "$password_date" >> "$output_file"
+    printf 'USER\tUID\tGROUPS\tLAST LOGIN\tLAST PASSWORD CHANGE\n'
+    while read -r name uid; do
+        groups=$(id -nG "$name")
+        last_login="no data"
+        if command -v lastlog2 >/dev/null; then
+            entry=$("${privileged[@]}" lastlog2 -u "$name" 2>/dev/null) || entry=""
+            date_value=$(awk -v name="$name" '$1 == name && $0 !~ /Never logged in/ && NF >= 6 {print $(NF-5), $(NF-4), $(NF-3), $(NF-2), $(NF-1), $NF}' <<< "$entry")
+            last_login=${date_value:-no data}
         fi
-    done < "$passwd_file"
+        password_change=$("${privileged[@]}" chage -l "$name" |
+            sed -n 's/^Last password change[[:space:]]*:[[:space:]]*//p')
+        printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$uid" "$groups" "$last_login" "${password_change:-no data}"
+    done < "$TMP/user-list"
 }
 
-collect_sshd() {
-    local output_file="$1"
-    local effective_file="$TEMP_DIR/sshd_effective"
-    local config_files=()
-    local parameter
-
-    : > "$output_file"
-
-    if ! command -v sshd >/dev/null 2>&1; then
-        echo "sshd command is not installed." > "$output_file"
-        return
-    fi
-
-    if ! run_privileged sshd -T > "$effective_file" 2>"$TEMP_DIR/sshd_error"; then
-        echo "Unable to read effective sshd configuration." > "$output_file"
-        cat "$TEMP_DIR/sshd_error" >> "$output_file"
-        return
-    fi
-
-    for parameter in permitrootlogin port logingracetime maxauthtries \
-        passwordauthentication pubkeyauthentication; do
-        local effective_value
-        effective_value="$(awk -v key="$parameter" '$1 == key {print $2; exit}' "$effective_file")"
-
-        if [[ -z "$effective_value" ]]; then
-            effective_value="Unavailable"
-        fi
-
-        if grep -RihE "^[[:space:]]*${parameter}[[:space:]]+" \
-            /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null \
-            | grep -q .; then
-            printf '%s: %s (explicit setting found; verify include order)\n' \
-                "$parameter" "$effective_value" >> "$output_file"
+collect_ssh() {
+    local keys='^(permitrootlogin|port|logingracetime|maxauthtries|passwordauthentication|pubkeyauthentication) '
+    "${privileged[@]}" /usr/sbin/sshd -T > "$TMP/sshd-effective"
+    "${privileged[@]}" /usr/sbin/sshd -ddd -T >/dev/null 2>"$TMP/sshd-trace"
+    grep -E "$keys" "$TMP/sshd-effective" > "$TMP/sshd-selected"
+    while read -r key value; do
+        if grep -qiE " setting $key([[:space:]]|$)" "$TMP/sshd-trace"; then
+            echo "$key $value [configured]"
         else
-            printf '%s: %s (default)\n' \
-                "$parameter" "$effective_value" >> "$output_file"
+            echo "$key $value [default]"
         fi
-    done
+    done < "$TMP/sshd-selected"
+}
+
+collect_security() {
+    check_tool /usr/sbin/sshd openssh-server
+    check_tool chage passwd
+    check_tool ps procps
+    check_tool getent libc-bin
+    check_tool find findutils
+
+    getent passwd > "$TMP/passwd"
+    awk -F: '$1 == "root" || ($3 >= 1000 && $3 != 65534) {print $1, $3}' "$TMP/passwd" > "$TMP/user-list"
+    collect_users > "$TMP/users"
+    collect_ssh > "$TMP/sshd"
+
+    ps -eo pid,ppid,user:20,pmem,comm --sort=-pmem > "$TMP/processes-all"
+    head -n 6 "$TMP/processes-all" > "$TMP/processes"
 
     {
-        echo
-        echo "Note: sshd -T reports effective values. The explicit/default label is a text-based"
-        echo "configuration-file check; included files, Match blocks and first-value rules"
-        echo "must be reviewed to establish the exact source of a setting."
-    } >> "$output_file"
+        echo 'Empty password fields:'
+        "${privileged[@]}" awk -F: '$2 == "" {print $1; found=1} END {if (!found) print "(none)"}' /etc/shadow
+        echo 'UID 0 accounts other than root:'
+        awk -F: '$3 == 0 && $1 != "root" {print $1; found=1} END {if (!found) print "(none)"}' "$TMP/passwd"
+    } > "$TMP/accounts"
+    find /usr/bin /usr/sbin -type f -perm -4000 | sort > "$TMP/suid"
 }
 
-collect_top_processes() {
-    local output_file="$1"
-
-    ps -eo pid,ppid,user,pmem,args --sort=-pmem \
-        | awk 'NR == 1 {print; next} count < 5 {print; count++}' \
-        > "$output_file"
+write_security() {
+    write_section 'Users' "$audit_dir/users"
+    write_section 'sshd settings' "$audit_dir/sshd"
+    write_section 'Top 5 processes by memory' "$audit_dir/processes"
+    write_section 'Suspicious accounts' "$audit_dir/accounts"
+    write_section 'SUID files' "$audit_dir/suid"
 }
+if [[ ${1:-} == -h && $# == 1 ]]; then
+    usage
+    exit 0
+fi
+if (( $# > 1 )) || [[ ${1:-} == -* ]]; then
+    usage >&2
+    exit 2
+fi
 
-collect_suspicious_accounts() {
-    local output_file="$1"
-    local shadow_file="$TEMP_DIR/shadow"
-    local passwd_file="$TEMP_DIR/passwd"
+report_path=${1:-PASSPORT/inventory.txt}
+run_log="$LOG/report.log"
+check_privileges
+umask 077
+audit_dir=''
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+audit_dir=$(mktemp -d "${TMPDIR:-/tmp}/lab3-audit.XXXXXXXX") || die 'Could not create a temporary directory.'
 
-    : > "$output_file"
-    run_privileged cat /etc/shadow > "$shadow_file"
-    getent passwd > "$passwd_file"
-
-    echo "Accounts with empty password fields:" >> "$output_file"
-    awk -F: '$2 == "" {print $1}' "$shadow_file" >> "$output_file"
-
-    echo >> "$output_file"
-    echo "Accounts with UID 0 other than root:" >> "$output_file"
-    awk -F: '$3 == 0 && $1 != "root" {print $1}' "$passwd_file" >> "$output_file"
-}
-
-collect_suid_files() {
-    local output_file="$1"
-
-    : > "$output_file"
-    for directory in /usr/bin /usr/sbin; do
-        if [[ -d "$directory" ]]; then
-            find "$directory" -type f -perm -4000 -printf '%M %u:%g %p\n' 2>/dev/null
-        fi
-    done | sort > "$output_file"
-
-    [[ -s "$output_file" ]] || echo "No SUID files found." > "$output_file"
-}
-
-main() {
-    while getopts ":ho:" option; do
-        case "$option" in
-            h)
-                usage
-                exit 0
-                ;;
-            o)
-                REPORT_FILE="$OPTARG"
-                ;;
-            :)
-                die "Option -$OPTARG requires an argument."
-                ;;
-            \?)
-                die "Unknown option: -$OPTARG"
-                ;;
-        esac
-    done
-    shift $((OPTIND - 1))
-
-    [[ $# -eq 0 ]] || die "Unexpected positional arguments. Use -h for help."
-
-    check_privileges
-
-    mkdir -p "$(dirname "$REPORT_FILE")" "$(dirname "$LOG_FILE")"
-    TEMP_DIR="$(mktemp -d)"
-    trap cleanup EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-
-    log_run
-
-    {
-        echo "# Linux Security Inventory"
-        echo
-        echo "- Report format: v3"
-        echo "- Generated: $(date '+%Y-%m-%d %H:%M:%S %Z')"
-        echo "- Hostname: $(hostname)"
-        echo "- Kernel: $(uname -r)"
-        echo "- Execution mode: $PRIVILEGE_MODE"
-        echo
-    } > "$REPORT_FILE"
-
-    collect_users "$TEMP_DIR/users.txt"
-    write_section "Users" "$TEMP_DIR/users.txt"
-
-    collect_sshd "$TEMP_DIR/sshd.txt"
-    write_section "SSH daemon settings" "$TEMP_DIR/sshd.txt"
-
-    collect_top_processes "$TEMP_DIR/processes.txt"
-    write_section "Top 5 processes by memory usage" "$TEMP_DIR/processes.txt"
-
-    collect_suspicious_accounts "$TEMP_DIR/suspicious.txt"
-    write_section "Suspicious accounts" "$TEMP_DIR/suspicious.txt"
-
-    collect_suid_files "$TEMP_DIR/suid.txt"
-    write_section "SUID files in /usr/bin and /usr/sbin" "$TEMP_DIR/suid.txt"
-
-    echo "Report created: $REPORT_FILE"
-    echo "Log updated: $LOG_FILE"
-}
-
-main "$@"
+TMP=$audit_dir
+REPORT=$TMP/report
+collect_data
+collect_security
+printf 'Format v3 | access mode %s | user %s\n' "$privilege_mode" "$(id -un)" > "$REPORT"
+build_report >> "$REPORT"
+write_security >> "$REPORT"
+mkdir -p -- "$(dirname -- "$report_path")" "$(dirname -- "$run_log")" ||
+    die 'Could not create output directories.'
+cat -- "$audit_dir/report" > "$report_path" || die 'Could not write the report.'
+log_run || die 'Could not write the run log.'
 ```
-
-### 3.6.3. Проверка и запуск
-
-```bash
-chmod +x script_passport_v3.sh
-./script_passport_v3.sh -h
-sudo ./script_passport_v3.sh
-```
-
-Запуск от пользователя с `sudo`:
-
-```bash
-./script_passport_v3.sh -o PASSPORT/inventory_sudo.txt
-```
-
-Проверка от пользователя без прав:
-
-```bash
-su - unprivileged_user
-/path/to/script_passport_v3.sh
-```
-
-Ожидается отказ с ненулевым кодом возврата и сообщением о необходимости root или рабочего sudo.
-
-Два последовательных запуска для проверки лога:
-
-```bash
-sudo ./script_passport_v3.sh
-sudo ./script_passport_v3.sh
-cat PASSPORT/inventory.log
-```
-
-В логе должны появиться две записи с `report_format=v3`.
-
-Проверка результата:
-
-```bash
-cat PASSPORT/inventory.txt
-```
-
-Проверка очистки временных файлов: после завершения скрипта каталог временных файлов автоматически удаляется. Скрипт использует `trap cleanup EXIT`, а обработчики `INT` и `TERM` приводят к завершению, после которого выполняется очистка.
-
-### 3.6.4. Примечания к реализации
-
-- `check_privileges` допускает root либо пользователя из группы `sudo`, у которого проходит `sudo -v`.
-- Привилегированные операции выполняются через `run_privileged` только там, где они необходимы.
-- `check_tool` определена как универсальная функция проверки утилит; при необходимости её можно применять перед необязательными командами, например `check_tool lastlog2 lastlog2 || true`.
-- Источник эффективных параметров SSH — `sshd -T`, а не только текст конфигурационного файла.
-- Определение того, задан ли параметр явно, сделано как диагностическая проверка текста файлов. Из-за директив `Include`, блоков `Match` и правил порядка чтения окончательное подтверждение требует анализа конфигурации; эффективное значение всё равно берётся из `sshd -T`.
-- Сведения о последнем входе могут отсутствовать, если база `lastlog2` ещё не создана, не установлена или не содержит записей. Скрипт в этом случае выводит `No data`.
-- Содержимое `/etc/shadow` не включается в итоговый отчёт: скрипт использует файл только для обнаружения пустого поля пароля.
-- В список пользователей включаются root и учётные записи с UID не меньше 1000. На некоторых системах UID 1000 может принадлежать служебной записи; это соответствует заданному в лабораторной критерию.
-- Проверка `check_tool` присутствует в коде как обязательная функция. Для расширенной версии можно вызывать её перед каждым необязательным инструментом и выводить соответствующее предупреждение.
-
-**Артефакты для отчёта:**
-
-```text
-[PASTE THE COMPLETE script_passport_v3.sh CODE OR INCLUDE IT AS AN ATTACHMENT]
-
-[PASTE PASSPORT/inventory.txt CONTENTS]
-
-[PASTE PASSPORT/inventory.log CONTENTS AFTER TWO RUNS]
-
-[PASTE THE ERROR MESSAGE FROM THE UNPRIVILEGED USER TEST]
-```
-
----
-
-# 4. Ответы на контрольные вопросы
-
-## 1. Зачем при создании SSH-ключа задаётся парольная фраза?
-
-Парольная фраза защищает закрытый ключ от использования посторонним лицом в случае его копирования или кражи. Даже получив файл закрытого ключа, злоумышленник не сможет использовать его без парольной фразы. Она не заменяет защиту самого файла и безопасное хранение ключа.
-
-## 2. Зачем SSH показывает fingerprint сервера при первом подключении?
-
-Fingerprint позволяет клиенту проверить подлинность SSH-сервера и защититься от подключения к подменённому узлу. После подтверждения ключ сервера сохраняется в `~/.ssh/known_hosts`. Если ключ неожиданно изменится, SSH предупредит о возможной атаке типа man-in-the-middle либо о легитимной замене ключа администратором. Перед удалением старой записи необходимо проверить причину изменения.
-
-## 3. Можно ли определить по `/etc/shadow`, что у двух пользователей одинаковые пароли?
-
-Обычно нет. В хеш пароля включается случайная соль, поэтому одинаковые исходные пароли могут иметь разные хеши. Сравнение строк `/etc/shadow` не является способом достоверно определить совпадение паролей.
-
-## 4. Таблица атрибутов доступа
-
-| Атрибут | Краткое название | Значение для файла | Значение для каталога |
-|---|---|---|---|
-| `r` | Read | Чтение содержимого файла | Просмотр списка имён |
-| `w` | Write | Изменение содержимого файла | Создание, удаление и переименование записей вместе с `x` |
-| `x` | Execute | Запуск файла как программы | Проход по каталогу и доступ к объектам по имени |
-| `suid` | Set User ID | Запуск с эффективным UID владельца файла, если применимо к исполняемому файлу | Обычно не используется как механизм наследования владельца |
-| `sgid` | Set Group ID | Запуск с эффективным GID группы файла | Новые объекты наследуют группу каталога |
-| `sticky bit` | Restricted deletion | Для обычных файлов общего назначения практически не используется | Удалять/переименовывать записи могут их владельцы, владелец каталога и root |
-
-## 5. Почему для удаления файла нужны права на каталог? Что меняет sticky bit?
-
-Удаление файла означает удаление записи о нём из каталога. Поэтому необходимы права записи (`w`) и прохода (`x`) на каталог, содержащий файл. Sticky bit ограничивает удаление и переименование: пользователь может удалять или переименовывать только собственные файлы, если он не является владельцем каталога или root.
-
-## 6. Команда setfacl для выдачи конкретному пользователю всех прав
-
-Выдать пользователю `u3` все права на файл без смены владельца и членства в группах:
-
-```bash
-setfacl -m u:u3:rwx /path/to/file
-```
-
-Проверка:
-
-```bash
-getfacl /path/to/file
-```
-
-Для каталога `/DATA/sec2` можно выдать `u1` полный доступ, а `u4` и `u5` — чтение и проход:
-
-```bash
-setfacl -m u:u1:rwx,u:u4:rx,u:u5:rx /DATA/sec2
-setfacl -m u:u1:rw-,u:u4:r--,u:u5:r-- /DATA/sec2/data.txt
-```
-
-Чтобы права распространялись на новые объекты, задаются default ACL:
-
-```bash
-setfacl -d -m u:u1:rwx,u:u4:rx,u:u5:rx /DATA/sec2
-```
-
-При использовании ACL нужно учитывать маску ACL (`mask`), которая ограничивает фактические права именованных пользователей и групп.
-
-## 7. Чем различаются su, su - и sudo? Почему рекомендуют sudo?
-
-- `su` переключает пользователя, обычно на root, и сохраняет значительную часть текущего окружения.
-- `su -` выполняет полноценный вход под целевым пользователем с его login-окружением.
-- `sudo` запускает отдельную команду с правами другого пользователя согласно правилам sudoers.
-
-`sudo` предпочтительнее для повседневного администрирования, поскольку не требует распространения пароля root, позволяет выдавать минимально необходимые привилегии и ведёт журнал выполнения команд.
-
-## 8. Удалось ли обойти ограничение sudo? Почему шаблоны опасны?
-
-Ответ должен соответствовать фактическому эксперименту. В данном отчёте следует указать, какие команды были разрешены или запрещены при проверке `passwd`, `passwd root`, `passwd --help` и дополнительных аргументов. Шаблоны и широкие разрешения в sudoers опасны, потому что разрешённая программа может иметь дополнительные параметры, режимы или возможности запуска других команд. Правило, которое выглядит ограниченным, может фактически дать больше полномочий, чем предполагалось. Для строгого ограничения следует применять узкую команду-обёртку с проверкой аргументов и тестировать её.
-
-## 9. Чем отличается SIGTERM от SIGKILL?
-
-`SIGTERM` (15) — запрос на корректное завершение. Процесс может обработать или проигнорировать его, закрыть файлы и выполнить очистку. `SIGKILL` (9) принудительно завершает процесс; его нельзя перехватить, заблокировать или обработать.
-
-## 10. Что происходит с процессом, запущенным через &, при закрытии SSH-сессии?
-
-Фоновый запуск через `&` сам по себе не отсоединяет процесс от терминала. При закрытии SSH-сессии оболочка или терминал может послать процессу `SIGHUP`, после чего он обычно завершается. `nohup` устанавливает игнорирование `SIGHUP`, поэтому процесс может продолжить работу. После завершения исходной оболочки процесс усыновляется другим процессом (обычно системным менеджером процессов или его посредником), поэтому PPID меняется.
-
-## 11. Что такое зомби-процесс? Можно ли убить его kill -9?
-
-Зомби — завершившийся процесс, запись о котором остаётся в таблице процессов до тех пор, пока родительский процесс не прочитает его код завершения через `wait()` или аналогичный вызов. Убить зомби сигналом `SIGKILL` нельзя: он уже завершился. Нужно, чтобы родитель забрал статус завершения; если родитель исчезнет, зомби будет усыновлён системным процессом, который должен его обработать.
-
-## 12. Чем отличается `sshd -T` от поиска строк в sshd_config?
-
-`grep` показывает текстовые строки конфигурации, но не обязательно итоговые значения, применяемые сервером. `sshd -T` выводит эффективную конфигурацию после обработки значений по умолчанию и файлов `Include` (а с подходящими параметрами контекста — также правил `Match`). Например, в основном файле может отсутствовать `PasswordAuthentication`, но подключаемый файл или значение по умолчанию задаёт `yes` или `no`. Поэтому для проверки фактического поведения используют `sshd -T`.
-
-## 13. Какой риск возникает, если владельцем исполняемого файла является root и на нём установлен SUID?
-
-При запуске такой программы она может получить эффективные права root. Если программа содержит уязвимость или позволяет выполнять произвольные команды/изменять файлы, пользователь может повысить привилегии до root. Поэтому SUID-root должен применяться только к тщательно проверенным программам, которым действительно необходимы такие полномочия.
-
----
-
-# 5. Итоговый вывод
-
-В ходе практической работы были рассмотрены механизмы управления учётными записями и группами Linux, классические права доступа и специальные биты, SSH-аутентификация по паролю и ключам, разграничение административных полномочий через `su` и `sudo`, а также просмотр процессов и управление ими с помощью сигналов. Были подготовлены Bash-скрипты для создания тестовых пользователей, фонового журналирования и аудита безопасности системы. Скрипт инвентаризации формирует отчёт о пользователях, эффективных параметрах SSH, наиболее ресурсоёмких процессах, подозрительных учётных записях и SUID-файлах. Практическая работа показала важность принципа наименьших привилегий, корректной настройки SSH и осторожного применения специальных битов доступа.
-
----
-
-# 6. Финальный чек-лист перед сдачей
-
-- [ ] Заменены `student-1`, ФИО, группа и данные титульного листа.
-- [ ] Служба SSH запущена, порт 22 прослушивается.
-- [ ] Сохранены выводы `sshd -T`, `who` и `ss`.
-- [ ] Проверено копирование файлов в обе стороны через `scp`.
-- [ ] Созданы `u1`–`u5` и группа `project`.
-- [ ] Сохранены выводы `id` и `getent`.
-- [ ] Проверены разрешённые и запрещённые операции в `/DATA`.
-- [ ] Проверены sticky bit и права `/DATA/sec2`.
-- [ ] SUID-root редактор не устанавливался на рабочей VM; риск описан.
-- [ ] Проверена SSH-аутентификация по ключу.
-- [ ] Проверены запрет root login и отключение парольной аутентификации.
-- [ ] Создан и проверен файл `/etc/sudoers.d/u1`.
-- [ ] Проверены `SIGTERM`, `SIGKILL`, `SIGSTOP` и `SIGCONT`.
-- [ ] Проверены фоновые задания и эксперимент с `nohup`.
-- [ ] Создан `script_passport_v3.sh` и выполнены три сценария: root, sudo-пользователь, пользователь без прав.
-- [ ] В отчёт вставлены реальные результаты выполнения.
-- [ ] После экспериментов остановлены тестовые фоновые процессы.
-- [ ] Проверено, что в отчёт не попали пароли и хеши из `/etc/shadow`.
